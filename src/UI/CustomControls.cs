@@ -1392,7 +1392,7 @@ namespace DropFetch.UI
                 _placeholderText = string.Empty;
             }
 
-            public string PlaceholderText
+            public string CueText
             {
                 get { return _placeholderText; }
                 set
@@ -1521,8 +1521,8 @@ namespace DropFetch.UI
 
         public string Placeholder
         {
-            get { return _textBox.PlaceholderText; }
-            set { _textBox.PlaceholderText = value ?? string.Empty; }
+            get { return _textBox.CueText; }
+            set { _textBox.CueText = value ?? string.Empty; }
         }
 
         public string IconKey
@@ -2311,7 +2311,7 @@ namespace DropFetch.UI
 
                 if (IsHandleCreated && !IsDisposed)
                 {
-                    BeginInvoke((MethodInvoker)delegate
+                    BeginInvoke((System.Windows.Forms.MethodInvoker)delegate
                     {
                         if (!popup.IsDisposed)
                         {

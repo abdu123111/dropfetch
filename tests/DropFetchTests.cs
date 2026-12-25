@@ -848,7 +848,7 @@ namespace DropFetch.Tests
         // ------------------------------------------------------------
         private static void TestV11ModelsAndQueuePauseResume()
         {
-            AssertEqual("1.1.0", AppMeta.Version, "AppMeta.Version is 1.1.0");
+            AssertEqual("1.1.1", AppMeta.Version, "AppMeta.Version is 1.1.1");
             AssertApprox(19.5, AppMeta.DefaultDiscordTargetMb, 0.001, "AppMeta.DefaultDiscordTargetMb is 19.5");
 
             DownloadOptions opts = new DownloadOptions();
@@ -1137,6 +1137,20 @@ namespace DropFetch.Tests
                             stepper.Value = 12.5m;
                             AssertEqual(12.5m, stepper.Value, "ModernStepper updated Value == 12.5");
                             AssertTrue(valueChanged, "ModernStepper.ValueChanged fired");
+
+                            // Hotfix verification: direct text commit (valid, suffix, clamping, invalid)
+                            AssertTrue(stepper.TryCommitInputText("24.5"), "ModernStepper accepts direct numeric input");
+                            AssertEqual(24.5m, stepper.Value, "ModernStepper committed 24.5");
+                            AssertTrue(stepper.TryCommitInputText("19.5 MB/s"), "ModernStepper accepts value with suffix");
+                            AssertEqual(19.5m, stepper.Value, "ModernStepper stripped suffix and committed 19.5");
+                            AssertTrue(stepper.TryCommitInputText("9999"), "ModernStepper clamps overflow input");
+                            AssertEqual(500m, stepper.Value, "ModernStepper clamped to Maximum 500");
+                            AssertTrue(stepper.TryCommitInputText("Unlimited"), "ModernStepper accepts ZeroLabel text");
+                            AssertEqual(0m, stepper.Value, "ModernStepper committed ZeroLabel as 0");
+                            AssertFalse(stepper.TryCommitInputText("not-a-number"), "ModernStepper rejects garbage text");
+                            AssertEqual(0m, stepper.Value, "ModernStepper preserves value on invalid input");
+
+                            stepper.Value = 19.5m;
                             RenderControlToBitmap(stepper); // Paint suffix state
 
                             host.Controls.Remove(stepper);

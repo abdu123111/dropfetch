@@ -2970,6 +2970,34 @@ namespace DropFetch.UI
 
     public sealed class ModernStepper : Control
     {
+        private const int WmMouseWheel = 0x020A;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private sealed class WheelForwardTextBox : TextBox
+        {
+            private readonly ModernStepper _owner;
+
+            public WheelForwardTextBox(ModernStepper owner)
+            {
+                _owner = owner;
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WmMouseWheel)
+                {
+                    if (_owner != null && _owner.ForwardWheelToScrollParent(ref m))
+                    {
+                        return;
+                    }
+                    return;
+                }
+                base.WndProc(ref m);
+            }
+        }
+
         private decimal _minimum;
         private decimal _maximum;
         private decimal _increment;
@@ -2977,9 +3005,12 @@ namespace DropFetch.UI
         private int _decimalPlaces;
         private string _suffix;
         private string _zeroLabel;
-        private int _hoveredZone; // 0=none, -1=minus, 1=plus
+        private int _hoveredZone; // 0=none, -1=minus, 1=plus, 2=center
         private int _pressedZone;
+        private bool _isEditing;
+        private bool _suppressEditCommit;
         private readonly Timer _repeatTimer;
+        private readonly WheelForwardTextBox _editBox;
 
         public event EventHandler ValueChanged;
 
@@ -2994,6 +3025,8 @@ namespace DropFetch.UI
             _zeroLabel = string.Empty;
             _hoveredZone = 0;
             _pressedZone = 0;
+            _isEditing = false;
+            _suppressEditCommit = false;
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -3006,12 +3039,237 @@ namespace DropFetch.UI
 
             Font = Theme.FontBodyBold;
             ForeColor = Theme.TextPrimary;
-            Cursor = Cursors.Hand;
+            Cursor = Cursors.Default;
             Size = new Size(146, 34);
 
             _repeatTimer = new Timer();
             _repeatTimer.Interval = 360;
             _repeatTimer.Tick += RepeatTimer_Tick;
+
+            _editBox = new WheelForwardTextBox(this);
+            _editBox.BorderStyle = BorderStyle.None;
+            _editBox.TextAlign = HorizontalAlignment.Center;
+            _editBox.BackColor = Theme.BgInput;
+            _editBox.ForeColor = Theme.TextPrimary;
+            _editBox.Font = Theme.FontBodyBold;
+            _editBox.Visible = false;
+            _editBox.TabStop = false;
+            _editBox.KeyDown += EditBox_KeyDown;
+            _editBox.KeyPress += EditBox_KeyPress;
+            _editBox.LostFocus += EditBox_LostFocus;
+            Controls.Add(_editBox);
+        }
+
+        public bool IsEditing
+        {
+            get { return _isEditing; }
+        }
+
+        private bool ForwardWheelToScrollParent(ref Message m)
+        {
+            Control current = Parent;
+            while (current != null)
+            {
+                ScrollableControl sc = current as ScrollableControl;
+                if (sc != null && sc.AutoScroll && sc.IsHandleCreated)
+                {
+                    SendMessage(sc.Handle, m.Msg, m.WParam, m.LParam);
+                    m.Result = IntPtr.Zero;
+                    return true;
+                }
+                current = current.Parent;
+            }
+            return false;
+        }
+
+        private string FormatEditableNumber()
+        {
+            if (_decimalPlaces > 0)
+            {
+                string fmt = "F" + _decimalPlaces.ToString(CultureInfo.InvariantCulture);
+                return _value.ToString(fmt, CultureInfo.InvariantCulture);
+            }
+            return Math.Round(_value, 0, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
+        }
+
+        private void LayoutEditBox()
+        {
+            int btnW = GetButtonWidth();
+            int left = btnW + 4;
+            int width = Math.Max(16, Width - (btnW * 2) - 8);
+            int boxH = Math.Max(16, _editBox.PreferredHeight);
+            int top = Math.Max(2, (Height - boxH) / 2);
+            _editBox.SetBounds(left, top, width, boxH);
+        }
+
+        public void BeginInlineEdit()
+        {
+            BeginInlineEdit(null);
+        }
+
+        private void BeginInlineEdit(string initialTyped)
+        {
+            if (!Enabled || _isEditing)
+            {
+                return;
+            }
+
+            _pressedZone = 0;
+            _repeatTimer.Stop();
+            _isEditing = true;
+            _suppressEditCommit = false;
+
+            _editBox.Font = Font;
+            _editBox.BackColor = Theme.BgInput;
+            _editBox.ForeColor = Theme.TextPrimary;
+            LayoutEditBox();
+
+            if (!string.IsNullOrEmpty(initialTyped))
+            {
+                _editBox.Text = initialTyped;
+                _editBox.Visible = true;
+                _editBox.Focus();
+                _editBox.SelectionStart = _editBox.Text.Length;
+                _editBox.SelectionLength = 0;
+            }
+            else
+            {
+                _editBox.Text = FormatEditableNumber();
+                _editBox.Visible = true;
+                _editBox.Focus();
+                _editBox.SelectAll();
+            }
+
+            Invalidate();
+        }
+
+        public bool TryCommitInputText(string rawText)
+        {
+            if (rawText == null)
+            {
+                return false;
+            }
+
+            string cleaned = rawText.Trim();
+            if (cleaned.Length == 0)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(_zeroLabel) &&
+                string.Equals(cleaned, _zeroLabel.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                Value = Clamp(0m);
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(_suffix))
+            {
+                string trimmedSuffix = _suffix.Trim();
+                if (trimmedSuffix.Length > 0 &&
+                    cleaned.EndsWith(trimmedSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    cleaned = cleaned.Substring(0, cleaned.Length - trimmedSuffix.Length).Trim();
+                }
+            }
+
+            cleaned = cleaned.Replace(',', '.');
+
+            decimal parsed;
+            if (!decimal.TryParse(
+                cleaned,
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture,
+                out parsed))
+            {
+                return false;
+            }
+
+            parsed = Math.Round(parsed, _decimalPlaces, MidpointRounding.AwayFromZero);
+            Value = Clamp(parsed);
+            return true;
+        }
+
+        private void EndInlineEdit(bool commit)
+        {
+            if (!_isEditing)
+            {
+                return;
+            }
+
+            string text = _editBox.Text;
+            _isEditing = false;
+            _suppressEditCommit = true;
+            try
+            {
+                _editBox.Visible = false;
+                if (commit)
+                {
+                    TryCommitInputText(text);
+                }
+            }
+            finally
+            {
+                _suppressEditCommit = false;
+            }
+
+            Invalidate();
+        }
+
+        private void EditBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                EndInlineEdit(true);
+                if (CanFocus)
+                {
+                    Focus();
+                }
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true;
+                EndInlineEdit(false);
+                if (CanFocus)
+                {
+                    Focus();
+                }
+            }
+        }
+
+        private void EditBox_KeyPress(object sender, KeyPressEventArgs e)
+        {
+            if (char.IsControl(e.KeyChar) || char.IsDigit(e.KeyChar))
+            {
+                return;
+            }
+
+            if ((e.KeyChar == '.' || e.KeyChar == ',') && _decimalPlaces > 0)
+            {
+                string current = _editBox.Text ?? string.Empty;
+                string selected = _editBox.SelectedText ?? string.Empty;
+                string remaining = current.Length == selected.Length ? string.Empty : current;
+                if (remaining.IndexOf('.') < 0 && remaining.IndexOf(',') < 0)
+                {
+                    return;
+                }
+            }
+
+            if (e.KeyChar == '-' && _minimum < 0m && _editBox.SelectionStart == 0)
+            {
+                return;
+            }
+
+            e.Handled = true;
+        }
+
+        private void EditBox_LostFocus(object sender, EventArgs e)
+        {
+            if (!_suppressEditCommit && _isEditing)
+            {
+                EndInlineEdit(true);
+            }
         }
 
         public decimal Minimum
@@ -3198,7 +3456,25 @@ namespace DropFetch.UI
             {
                 return 1;
             }
+            if (x > btnW && x < Width - btnW)
+            {
+                return 2;
+            }
             return 0;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WmMouseWheel)
+            {
+                // Never mutate stepper value on mouse wheel; forward smoothly to parent scroll container.
+                if (ForwardWheelToScrollParent(ref m))
+                {
+                    return;
+                }
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override bool IsInputKey(Keys keyData)
@@ -3213,7 +3489,7 @@ namespace DropFetch.UI
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (!Enabled)
+            if (!Enabled || _isEditing)
             {
                 return;
             }
@@ -3228,24 +3504,27 @@ namespace DropFetch.UI
                 StepBy(-1);
                 e.Handled = true;
             }
+            else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.F2)
+            {
+                BeginInlineEdit(null);
+                e.Handled = true;
+            }
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e)
+        protected override void OnKeyPress(KeyPressEventArgs e)
         {
-            base.OnMouseWheel(e);
-            if (!Enabled)
+            base.OnKeyPress(e);
+            if (!Enabled || _isEditing)
             {
                 return;
             }
 
-            if (e.Delta != 0)
+            if (char.IsDigit(e.KeyChar) ||
+                ((e.KeyChar == '.' || e.KeyChar == ',') && _decimalPlaces > 0) ||
+                (e.KeyChar == '-' && _minimum < 0m))
             {
-                StepBy(e.Delta > 0 ? 1 : -1);
-                HandledMouseEventArgs handledArgs = e as HandledMouseEventArgs;
-                if (handledArgs != null)
-                {
-                    handledArgs.Handled = true;
-                }
+                BeginInlineEdit(e.KeyChar.ToString());
+                e.Handled = true;
             }
         }
 
@@ -3256,7 +3535,22 @@ namespace DropFetch.UI
             if (zone != _hoveredZone)
             {
                 _hoveredZone = zone;
-                Cursor = (Enabled && zone != 0) ? Cursors.Hand : Cursors.Default;
+                if (!Enabled)
+                {
+                    Cursor = Cursors.Default;
+                }
+                else if (zone == -1 || zone == 1)
+                {
+                    Cursor = Cursors.Hand;
+                }
+                else if (zone == 2)
+                {
+                    Cursor = Cursors.IBeam;
+                }
+                else
+                {
+                    Cursor = Cursors.Default;
+                }
                 Invalidate();
             }
         }
@@ -3278,19 +3572,39 @@ namespace DropFetch.UI
                 return;
             }
 
+            int zone = HitTestZone(e.X);
+            if (zone == 2)
+            {
+                BeginInlineEdit(null);
+                return;
+            }
+
+            if (_isEditing)
+            {
+                EndInlineEdit(true);
+            }
+
             if (CanFocus)
             {
                 Focus();
             }
 
-            int zone = HitTestZone(e.X);
-            if (zone != 0)
+            if (zone == -1 || zone == 1)
             {
                 _pressedZone = zone;
                 StepBy(zone);
                 _repeatTimer.Interval = 360;
                 _repeatTimer.Start();
                 Invalidate();
+            }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_isEditing)
+            {
+                LayoutEditBox();
             }
         }
 
@@ -3324,6 +3638,10 @@ namespace DropFetch.UI
             base.OnEnabledChanged(e);
             if (!Enabled)
             {
+                if (_isEditing)
+                {
+                    EndInlineEdit(false);
+                }
                 _pressedZone = 0;
                 _repeatTimer.Stop();
             }
@@ -3423,7 +3741,7 @@ namespace DropFetch.UI
 
                 Color borderColor = !Enabled
                     ? Theme.Blend(outerBg, Theme.BorderSubtle, 0.70)
-                    : (Focused && ShowFocusCues ? Theme.BorderFocus : (_hoveredZone != 0 ? Theme.BorderStrong : Theme.BorderSubtle));
+                    : (_isEditing ? Theme.Accent : (Focused && ShowFocusCues ? Theme.BorderFocus : (_hoveredZone != 0 ? Theme.BorderStrong : Theme.BorderSubtle)));
 
                 using (Pen borderPen = new Pen(borderColor, 1f))
                 {
@@ -3457,24 +3775,36 @@ namespace DropFetch.UI
                 g.DrawLine(plusPen, rightCx, midY - 4.2f, rightCx, midY + 4.2f);
             }
 
-            Rectangle valueRect = new Rectangle(btnW + 2, 0, Math.Max(1, Width - (btnW * 2) - 4), Height);
-            Color valColor = Enabled ? Theme.TextPrimary : Theme.TextMuted;
-            TextRenderer.DrawText(
-                g,
-                FormatDisplayValue(),
-                Font,
-                valueRect,
-                valColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (!_isEditing)
+            {
+                Rectangle valueRect = new Rectangle(btnW + 2, 0, Math.Max(1, Width - (btnW * 2) - 4), Height);
+                Color valColor = Enabled ? Theme.TextPrimary : Theme.TextMuted;
+                TextRenderer.DrawText(
+                    g,
+                    FormatDisplayValue(),
+                    Font,
+                    valueRect,
+                    valColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _repeatTimer != null)
+            if (disposing)
             {
-                _repeatTimer.Stop();
-                _repeatTimer.Tick -= RepeatTimer_Tick;
-                _repeatTimer.Dispose();
+                if (_repeatTimer != null)
+                {
+                    _repeatTimer.Stop();
+                    _repeatTimer.Tick -= RepeatTimer_Tick;
+                    _repeatTimer.Dispose();
+                }
+                if (_editBox != null)
+                {
+                    _editBox.KeyDown -= EditBox_KeyDown;
+                    _editBox.KeyPress -= EditBox_KeyPress;
+                    _editBox.LostFocus -= EditBox_LostFocus;
+                }
             }
             base.Dispose(disposing);
         }

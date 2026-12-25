@@ -400,7 +400,7 @@ namespace DropFetch.Core
     public static class AppMeta
     {
         public const string Name = "DropFetch";
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
         public const string Tagline = "Native Windows Media Downloader & Clip Studio";
         public const double DefaultDiscordTargetMb = 19.5;
     }

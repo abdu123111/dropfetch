@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 using DropFetch.Core;
@@ -259,6 +260,9 @@ namespace DropFetch.UI
         private readonly PillBadge _badgeActive;
         private readonly PillBadge _badgeQueued;
         private readonly PillBadge _badgeCompleted;
+        private readonly PillBadge _badgePaused;
+        private readonly AccentButton _btnPauseResume;
+        private readonly AccentButton _btnRetryFailed;
         private readonly AccentButton _btnClearFinished;
         private readonly AccentButton _btnOpenOutputFolder;
 
@@ -324,16 +328,32 @@ namespace DropFetch.UI
             _badgeCompleted.BadgeText = "0 Done";
             _badgeCompleted.Size = new Size(82, 24);
 
-            _btnClearFinished = CreateGhostButton("Clear Finished", "trash", Theme.TextSecondary, 134);
+            _badgePaused = new PillBadge();
+            _badgePaused.ShowDot = true;
+            _badgePaused.BadgeColor = Theme.Warning;
+            _badgePaused.BadgeText = "Paused";
+            _badgePaused.Size = new Size(82, 24);
+            _badgePaused.Visible = false;
+
+            _btnPauseResume = CreateGhostButton("Pause Queue", "", Theme.TextPrimary, 124);
+            _btnPauseResume.Click += OnPauseResumeClick;
+
+            _btnRetryFailed = CreateGhostButton("Retry Failed", "retry", Theme.TextSecondary, 116);
+            _btnRetryFailed.Click += OnRetryFailedClick;
+
+            _btnClearFinished = CreateGhostButton("Clear Finished", "trash", Theme.TextSecondary, 128);
             _btnClearFinished.Click += OnClearFinishedClick;
 
-            _btnOpenOutputFolder = CreateGhostButton("Open Folder", "folder", Theme.TextPrimary, 124);
+            _btnOpenOutputFolder = CreateGhostButton("Open Folder", "folder", Theme.TextPrimary, 118);
             _btnOpenOutputFolder.Click += OnOpenOutputFolderClick;
 
             _headerPanel.Controls.Add(_lblTitle);
             _headerPanel.Controls.Add(_badgeActive);
             _headerPanel.Controls.Add(_badgeQueued);
             _headerPanel.Controls.Add(_badgeCompleted);
+            _headerPanel.Controls.Add(_badgePaused);
+            _headerPanel.Controls.Add(_btnPauseResume);
+            _headerPanel.Controls.Add(_btnRetryFailed);
             _headerPanel.Controls.Add(_btnClearFinished);
             _headerPanel.Controls.Add(_btnOpenOutputFolder);
 
@@ -745,7 +765,7 @@ namespace DropFetch.UI
                 item.LblMetrics.ForeColor = metricsColor;
             }
 
-            string statusLine = BuildStatusMessage(job);
+            string statusLine = BuildStatusMessage(job, _queueManager.IsPaused);
             if (!string.Equals(item.LblStatusMessage.Text, statusLine, StringComparison.Ordinal))
             {
                 item.LblStatusMessage.Text = statusLine;
@@ -790,14 +810,21 @@ namespace DropFetch.UI
         private void LayoutHeader()
         {
             int w = _headerPanel.ClientSize.Width;
-            int rightX = Math.Max(420, w - 28);
+            int rightX = Math.Max(560, w - 28);
 
             _btnOpenOutputFolder.Location = new Point(rightX - _btnOpenOutputFolder.Width, 18);
             _btnClearFinished.Location = new Point(_btnOpenOutputFolder.Left - 8 - _btnClearFinished.Width, 18);
+            _btnRetryFailed.Location = new Point(_btnClearFinished.Left - 8 - _btnRetryFailed.Width, 18);
+            _btnPauseResume.Location = new Point(_btnRetryFailed.Left - 8 - _btnPauseResume.Width, 18);
 
             int badgesWidth = _badgeActive.Width + 8 + _badgeQueued.Width + 8 + _badgeCompleted.Width;
+            if (_badgePaused.Visible)
+            {
+                badgesWidth += 8 + _badgePaused.Width;
+            }
+
             int inlineStartX = _lblTitle.Right + 16;
-            bool fitsInline = (inlineStartX + badgesWidth + 16) <= _btnClearFinished.Left;
+            bool fitsInline = (inlineStartX + badgesWidth + 16) <= _btnPauseResume.Left;
 
             if (fitsInline)
             {
@@ -809,6 +836,7 @@ namespace DropFetch.UI
                 _badgeActive.Location = new Point(inlineStartX, badgeY);
                 _badgeQueued.Location = new Point(_badgeActive.Right + 8, badgeY);
                 _badgeCompleted.Location = new Point(_badgeQueued.Right + 8, badgeY);
+                _badgePaused.Location = new Point(_badgeCompleted.Right + 8, badgeY);
             }
             else
             {
@@ -820,6 +848,7 @@ namespace DropFetch.UI
                 _badgeActive.Location = new Point(28, badgeY);
                 _badgeQueued.Location = new Point(_badgeActive.Right + 8, badgeY);
                 _badgeCompleted.Location = new Point(_badgeQueued.Right + 8, badgeY);
+                _badgePaused.Location = new Point(_badgeCompleted.Right + 8, badgeY);
             }
 
             _headerPanel.Invalidate();
@@ -952,6 +981,7 @@ namespace DropFetch.UI
             int active = 0;
             int queued = 0;
             int completed = 0;
+            int failed = 0;
 
             for (int i = 0; i < snapshot.Count; i++)
             {
@@ -971,16 +1001,75 @@ namespace DropFetch.UI
                 {
                     completed++;
                 }
+                else if (j.Status == JobStatus.Failed)
+                {
+                    failed++;
+                }
             }
 
+            bool isPaused = _queueManager.IsPaused;
             bool anyChanged = false;
             if (UpdateStatBadge(_badgeActive, string.Format("{0} Active", active))) anyChanged = true;
             if (UpdateStatBadge(_badgeQueued, string.Format("{0} Queued", queued))) anyChanged = true;
             if (UpdateStatBadge(_badgeCompleted, string.Format("{0} Done", completed))) anyChanged = true;
+            if (_badgePaused.Visible != isPaused)
+            {
+                _badgePaused.Visible = isPaused;
+                anyChanged = true;
+            }
+
+            SyncHeaderControlButtons(isPaused, failed);
 
             if (anyChanged)
             {
                 LayoutHeader();
+            }
+        }
+
+        private void SyncHeaderControlButtons(bool isPaused, int failedCount)
+        {
+            string pauseText = isPaused ? "Resume Queue" : "Pause Queue";
+            string pauseIcon = isPaused ? "play" : "";
+            Color pauseBase = isPaused ? Theme.Warning : Theme.BorderStrong;
+            Color pauseHover = isPaused ? Theme.Lighten(Theme.Warning, 0.14) : Theme.TextSecondary;
+            Color pauseFore = isPaused ? Theme.Warning : Theme.TextPrimary;
+
+            if (!string.Equals(_btnPauseResume.Text, pauseText, StringComparison.Ordinal))
+            {
+                _btnPauseResume.Text = pauseText;
+            }
+            if (!string.Equals(_btnPauseResume.IconKey, pauseIcon, StringComparison.Ordinal))
+            {
+                _btnPauseResume.IconKey = pauseIcon;
+            }
+            if (_btnPauseResume.BaseColor != pauseBase)
+            {
+                _btnPauseResume.BaseColor = pauseBase;
+            }
+            if (_btnPauseResume.HoverColor != pauseHover)
+            {
+                _btnPauseResume.HoverColor = pauseHover;
+            }
+            if (_btnPauseResume.ForeColor != pauseFore)
+            {
+                _btnPauseResume.ForeColor = pauseFore;
+            }
+
+            Color retryBase = failedCount > 0 ? Theme.Warning : Theme.BorderStrong;
+            Color retryHover = failedCount > 0 ? Theme.Lighten(Theme.Warning, 0.14) : Theme.TextSecondary;
+            Color retryFore = failedCount > 0 ? Theme.Warning : Theme.TextSecondary;
+
+            if (_btnRetryFailed.BaseColor != retryBase)
+            {
+                _btnRetryFailed.BaseColor = retryBase;
+            }
+            if (_btnRetryFailed.HoverColor != retryHover)
+            {
+                _btnRetryFailed.HoverColor = retryHover;
+            }
+            if (_btnRetryFailed.ForeColor != retryFore)
+            {
+                _btnRetryFailed.ForeColor = retryFore;
             }
         }
 
@@ -1009,6 +1098,34 @@ namespace DropFetch.UI
         private void OnListResize(object sender, EventArgs e)
         {
             LayoutJobCards();
+        }
+
+        private void OnPauseResumeClick(object sender, EventArgs e)
+        {
+            if (_queueManager.IsPaused)
+            {
+                _queueManager.ResumeQueue();
+                RaiseStatusNotification("Resumed download queue.");
+            }
+            else
+            {
+                _queueManager.PauseQueue();
+                RaiseStatusNotification("Paused download queue. Active transfers will finish.");
+            }
+            UpdateHeaderCountsFromSnapshot();
+        }
+
+        private void OnRetryFailedClick(object sender, EventArgs e)
+        {
+            int retried = _queueManager.RetryAllFailed();
+            if (retried > 0)
+            {
+                RaiseStatusNotification(string.Format("Re-queued {0} failed job(s).", retried));
+            }
+            else
+            {
+                RaiseStatusNotification("No failed jobs to retry.");
+            }
         }
 
         private void OnClearFinishedClick(object sender, EventArgs e)
@@ -1334,7 +1451,7 @@ namespace DropFetch.UI
             return "";
         }
 
-        private static string BuildStatusMessage(DownloadJob job)
+        private static string BuildStatusMessage(DownloadJob job, bool isQueuePaused)
         {
             if (job.Status == JobStatus.Failed && !string.IsNullOrEmpty(job.ErrorMessage))
             {
@@ -1345,6 +1462,10 @@ namespace DropFetch.UI
                 return !string.IsNullOrEmpty(job.OutputFilePath)
                     ? Path.GetFileName(job.OutputFilePath)
                     : "Transfer completed";
+            }
+            if (job.Status == JobStatus.Queued && isQueuePaused)
+            {
+                return "Queue paused - click Resume Queue to continue";
             }
             if (!string.IsNullOrEmpty(job.StatusMessage))
             {
@@ -1386,8 +1507,13 @@ namespace DropFetch.UI
                     return "WAV Audio";
                 case DownloadMode.AudioM4a:
                     return "M4A Audio";
-                case DownloadMode.Discord10Mb:
-                    return "Discord <10MB";
+                case DownloadMode.Discord20Mb:
+                    {
+                        double targetMb = (options.DiscordTargetMb > 0.5 && options.DiscordTargetMb <= 500.0)
+                            ? options.DiscordTargetMb
+                            : AppMeta.DefaultDiscordTargetMb;
+                        return string.Format(CultureInfo.InvariantCulture, "Discord <={0:0.#}MB", Math.Ceiling(targetMb));
+                    }
                 case DownloadMode.Gif:
                     return "GIF Clip";
                 default:

@@ -71,6 +71,7 @@ namespace DropFetch.UI
         private Label _lblFfmpegVersion;
         private Label _lblFfmpegPath;
 
+        private AccentButton _btnInstallAll;
         private AccentButton _btnInstallYtDlp;
         private AccentButton _btnInstallFfmpeg;
         private AccentButton _btnOpenBin;
@@ -104,8 +105,12 @@ namespace DropFetch.UI
         private ModernStepper _stpMaxConcurrent;
         private Label _lblSpeedLimit;
         private ModernStepper _stpSpeedLimit;
+        private Label _lblDiscordLimit;
+        private ModernStepper _stpDiscordTargetMb;
         private Label _lblCookies;
         private ModernDropdown _cmbCookies;
+        private Panel _divEncodingToggle;
+        private ToggleRowEntry _rowHardwareEncoding;
 
         private Panel _divAutomationTop;
         private Label _lblSectionAutomation;
@@ -352,12 +357,19 @@ namespace DropFetch.UI
             _engineCard.Controls.Add(_ffmpegTile);
 
             // Action Buttons
-            _btnInstallYtDlp = CreatePrimaryWhiteButton("Install / Update yt-dlp", "download", 196, 34);
+            _btnInstallAll = CreatePrimaryWhiteButton("Install All Missing", "download", 184, 34);
+            _btnInstallAll.Click += OnInstallAllClicked;
+            _toolTip.SetToolTip(_btnInstallAll, "Install any missing media engines in one click, or update yt-dlp when ready");
+            _engineCard.Controls.Add(_btnInstallAll);
+
+            _btnInstallYtDlp = CreateOutlineButton("Install yt-dlp", "download", 136, 34);
             _btnInstallYtDlp.Click += OnInstallYtDlpClicked;
+            _toolTip.SetToolTip(_btnInstallYtDlp, "Install or update yt-dlp only");
             _engineCard.Controls.Add(_btnInstallYtDlp);
 
-            _btnInstallFfmpeg = CreatePrimaryWhiteButton("Install FFmpeg", "download", 148, 34);
+            _btnInstallFfmpeg = CreateOutlineButton("Install FFmpeg", "download", 142, 34);
             _btnInstallFfmpeg.Click += OnInstallFfmpegClicked;
+            _toolTip.SetToolTip(_btnInstallFfmpeg, "Install FFmpeg only");
             _engineCard.Controls.Add(_btnInstallFfmpeg);
 
             _btnOpenBin = CreateOutlineButton("Open Bin", "folder", 110, 34);
@@ -521,11 +533,11 @@ namespace DropFetch.UI
                 "Place downloaded files into subfolders such as YouTube, TikTok, and X.");
             _settingsCard.Controls.Add(_rowAutoSort.RowPanel);
 
-            // Section 2: Queue & Network
+            // Section 2: Queue, Limits & Encoding
             _divQueueTop = CreateHairlineDivider();
             _settingsCard.Controls.Add(_divQueueTop);
 
-            _lblSectionDownloads = CreateGroupHeader("Queue & Network");
+            _lblSectionDownloads = CreateGroupHeader("Queue, Limits & Encoding");
             _settingsCard.Controls.Add(_lblSectionDownloads);
 
             _lblMaxConcurrent = CreateFieldLabel("Max Concurrent");
@@ -558,6 +570,21 @@ namespace DropFetch.UI
             _stpSpeedLimit.ValueChanged += OnAnySettingEdited;
             _settingsCard.Controls.Add(_stpSpeedLimit);
 
+            _lblDiscordLimit = CreateFieldLabel("Default Discord Limit");
+            _settingsCard.Controls.Add(_lblDiscordLimit);
+
+            _stpDiscordTargetMb = new ModernStepper();
+            _stpDiscordTargetMb.Minimum = 1.0m;
+            _stpDiscordTargetMb.Maximum = 500.0m;
+            _stpDiscordTargetMb.Increment = 0.5m;
+            _stpDiscordTargetMb.DecimalPlaces = 1;
+            _stpDiscordTargetMb.Suffix = " MB";
+            _stpDiscordTargetMb.ZeroLabel = "";
+            _stpDiscordTargetMb.Value = (decimal)AppMeta.DefaultDiscordTargetMb;
+            _stpDiscordTargetMb.Height = 36;
+            _stpDiscordTargetMb.ValueChanged += OnAnySettingEdited;
+            _settingsCard.Controls.Add(_stpDiscordTargetMb);
+
             _lblCookies = CreateFieldLabel("Default Browser Cookies");
             _settingsCard.Controls.Add(_lblCookies);
 
@@ -567,6 +594,14 @@ namespace DropFetch.UI
             _cmbCookies.SetItems(CookieLabels, 0);
             _cmbCookies.SelectedIndexChanged += OnAnySettingEdited;
             _settingsCard.Controls.Add(_cmbCookies);
+
+            _divEncodingToggle = CreateHairlineDivider();
+            _settingsCard.Controls.Add(_divEncodingToggle);
+
+            _rowHardwareEncoding = CreateToggleRow(
+                "Hardware GPU Encoding (NVENC / AMF / QSV)",
+                "Accelerate Discord compression and MP4 re-encodes on your GPU with automatic CPU fallback.");
+            _settingsCard.Controls.Add(_rowHardwareEncoding.RowPanel);
 
             // Section 3: Automation & Tray
             _divAutomationTop = CreateHairlineDivider();
@@ -874,6 +909,7 @@ namespace DropFetch.UI
             int btnRowY = ey;
             AccentButton[] engineButtons = new AccentButton[]
             {
+                _btnInstallAll,
                 _btnInstallYtDlp,
                 _btnInstallFfmpeg,
                 _btnOpenBin,
@@ -951,7 +987,7 @@ namespace DropFetch.UI
             LayoutToggleRow(_rowAutoSort, innerPad, sy, innerWidth);
             sy += _rowAutoSort.RowPanel.Height + 12;
 
-            // Queue & Network group
+            // Queue, Limits & Encoding group
             _divQueueTop.Location = new Point(innerPad, sy);
             _divQueueTop.Width = innerWidth;
             sy += 16;
@@ -960,26 +996,39 @@ namespace DropFetch.UI
             sy += 26;
 
             int colGap = 14;
-            int colWidth = (innerWidth - (colGap * 2)) / 3;
-            int col3Width = innerWidth - (colGap * 2) - (colWidth * 2);
+            int col1Width = (innerWidth - colGap) / 2;
+            int col2Width = innerWidth - colGap - col1Width;
             int col1X = innerPad;
-            int col2X = col1X + colWidth + colGap;
-            int col3X = col2X + colWidth + colGap;
+            int col2X = col1X + col1Width + colGap;
 
             _lblMaxConcurrent.Location = new Point(col1X, sy);
             _lblSpeedLimit.Location = new Point(col2X, sy);
-            _lblCookies.Location = new Point(col3X, sy);
             sy += 20;
 
             _stpMaxConcurrent.Location = new Point(col1X, sy);
-            _stpMaxConcurrent.Size = new Size(Math.Max(120, colWidth), 36);
+            _stpMaxConcurrent.Size = new Size(Math.Max(140, col1Width), 36);
 
             _stpSpeedLimit.Location = new Point(col2X, sy);
-            _stpSpeedLimit.Size = new Size(Math.Max(120, colWidth), 36);
+            _stpSpeedLimit.Size = new Size(Math.Max(140, col2Width), 36);
+            sy += 36 + 14;
 
-            _cmbCookies.Location = new Point(col3X, sy);
-            _cmbCookies.Size = new Size(Math.Max(130, col3Width), 36);
-            sy += 36 + 18;
+            _lblDiscordLimit.Location = new Point(col1X, sy);
+            _lblCookies.Location = new Point(col2X, sy);
+            sy += 20;
+
+            _stpDiscordTargetMb.Location = new Point(col1X, sy);
+            _stpDiscordTargetMb.Size = new Size(Math.Max(140, col1Width), 36);
+
+            _cmbCookies.Location = new Point(col2X, sy);
+            _cmbCookies.Size = new Size(Math.Max(140, col2Width), 36);
+            sy += 36 + 14;
+
+            _divEncodingToggle.Location = new Point(innerPad, sy);
+            _divEncodingToggle.Width = innerWidth;
+            sy += 4;
+
+            LayoutToggleRow(_rowHardwareEncoding, innerPad, sy, innerWidth);
+            sy += _rowHardwareEncoding.RowPanel.Height + 12;
 
             // Automation & Tray group
             _divAutomationTop.Location = new Point(innerPad, sy);
@@ -1075,7 +1124,14 @@ namespace DropFetch.UI
                 decimal speedLimit = ClampDecimal((decimal)s.SpeedLimitMBps, _stpSpeedLimit.Minimum, _stpSpeedLimit.Maximum);
                 _stpSpeedLimit.Value = speedLimit;
 
+                double rawDiscordMb = (double.IsNaN(s.DefaultDiscordTargetMb) || double.IsInfinity(s.DefaultDiscordTargetMb) || s.DefaultDiscordTargetMb <= 0.0)
+                    ? AppMeta.DefaultDiscordTargetMb
+                    : s.DefaultDiscordTargetMb;
+                decimal discordLimit = ClampDecimal((decimal)rawDiscordMb, _stpDiscordTargetMb.Minimum, _stpDiscordTargetMb.Maximum);
+                _stpDiscordTargetMb.Value = discordLimit;
+
                 SelectCookieSource(s.DefaultCookies);
+                _rowHardwareEncoding.Toggle.Checked = s.PreferHardwareEncoding;
                 _rowSponsorBlock.Toggle.Checked = s.DefaultSponsorBlock;
                 _rowClipboardWatcher.Toggle.Checked = s.ClipboardWatcherEnabled;
                 _rowCopyOnComplete.Toggle.Checked = s.CopyFileOnComplete;
@@ -1113,7 +1169,9 @@ namespace DropFetch.UI
             updated.FilenameTemplate = template;
             updated.MaxConcurrentDownloads = (int)_stpMaxConcurrent.Value;
             updated.SpeedLimitMBps = (double)_stpSpeedLimit.Value;
+            updated.DefaultDiscordTargetMb = (double)_stpDiscordTargetMb.Value;
             updated.DefaultCookies = GetSelectedCookieSource();
+            updated.PreferHardwareEncoding = _rowHardwareEncoding.Toggle.Checked;
             updated.DefaultSponsorBlock = _rowSponsorBlock.Toggle.Checked;
             updated.ClipboardWatcherEnabled = _rowClipboardWatcher.Toggle.Checked;
             updated.CopyFileOnComplete = _rowCopyOnComplete.Toggle.Checked;
@@ -1197,6 +1255,7 @@ namespace DropFetch.UI
                 string ver = string.IsNullOrEmpty(status.YtDlpVersion) ? "Detected" : status.YtDlpVersion;
                 _lblYtDlpVersion.Text = string.Format("Version: {0}", ver);
                 _lblYtDlpPath.Text = FormatTruncatedPath(status.YtDlpPath, 42);
+                _btnInstallYtDlp.Text = "Update yt-dlp";
                 if (_toolTip != null)
                 {
                     _toolTip.SetToolTip(_lblYtDlpPath, status.YtDlpPath ?? "");
@@ -1207,7 +1266,8 @@ namespace DropFetch.UI
                 _badgeYtDlp.BadgeText = "Missing";
                 _badgeYtDlp.BadgeColor = Theme.Danger;
                 _lblYtDlpVersion.Text = "Not installed";
-                _lblYtDlpPath.Text = "Click Install / Update yt-dlp below";
+                _lblYtDlpPath.Text = "Click Install All Missing below";
+                _btnInstallYtDlp.Text = "Install yt-dlp";
                 if (_toolTip != null)
                 {
                     _toolTip.SetToolTip(_lblYtDlpPath, "");
@@ -1242,6 +1302,8 @@ namespace DropFetch.UI
             {
                 _badgeEngineOverall.BadgeText = "Ready";
                 _badgeEngineOverall.BadgeColor = Theme.Success;
+                _btnInstallAll.Text = "Update Engines";
+                _btnInstallAll.IconKey = "retry";
                 if (!_isInstalling)
                 {
                     _engineProgress.Value = 100;
@@ -1255,12 +1317,14 @@ namespace DropFetch.UI
             {
                 _badgeEngineOverall.BadgeText = "Setup Needed";
                 _badgeEngineOverall.BadgeColor = Theme.Warning;
+                _btnInstallAll.Text = "Install All Missing";
+                _btnInstallAll.IconKey = "download";
                 if (!_isInstalling)
                 {
                     _engineProgress.Value = (status.HasYtDlp || status.HasFfmpeg) ? 50 : 0;
                     _engineProgress.FillColor = Theme.Warning;
                     _engineProgress.OverlayText = "";
-                    _lblEngineStatus.Text = "Install missing engine components above to enable full download and studio features.";
+                    _lblEngineStatus.Text = "Click Install All Missing above to set up yt-dlp and FFmpeg in one click.";
                     _lblEngineStatus.ForeColor = Theme.Warning;
                 }
             }
@@ -1283,6 +1347,7 @@ namespace DropFetch.UI
         private void SetInstallingState(bool installing, string initialMessage)
         {
             _isInstalling = installing;
+            _btnInstallAll.Enabled = !installing;
             _btnInstallYtDlp.Enabled = !installing;
             _btnInstallFfmpeg.Enabled = !installing;
             _btnRecheck.Enabled = !installing;
@@ -1367,6 +1432,36 @@ namespace DropFetch.UI
 
                 RefreshEngineStatus();
             });
+        }
+
+        private void OnInstallAllClicked(object sender, EventArgs e)
+        {
+            if (_engineManager == null || _isInstalling)
+            {
+                return;
+            }
+
+            bool ready = false;
+            lock (_statusLock)
+            {
+                if (_lastEngineStatus != null && _lastEngineStatus.IsReady)
+                {
+                    ready = true;
+                }
+            }
+
+            string initialMessage = ready
+                ? "Updating media engines..."
+                : "Installing missing media engines (yt-dlp + FFmpeg)...";
+            SetInstallingState(true, initialMessage);
+            RaiseStatusNotification(ready ? "Updating media engines..." : "Installing missing media engines...");
+
+            _engineManager.InstallAllEnginesAsync(
+                HandleInstallProgress,
+                delegate(bool ok, string msg)
+                {
+                    HandleInstallCompleted("Media Engines", ok, msg);
+                });
         }
 
         private void OnInstallYtDlpClicked(object sender, EventArgs e)

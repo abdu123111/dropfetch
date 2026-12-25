@@ -22,7 +22,7 @@ namespace DropFetch.Core
         AudioMp3,
         AudioWav,
         AudioM4a,
-        Discord10Mb,
+        Discord20Mb,
         Gif
     }
 
@@ -58,7 +58,7 @@ namespace DropFetch.Core
 
     public enum LocalToolAction
     {
-        Discord10Mb,
+        Discord20Mb,
         LosslessTrim,
         ExtractMp3,
         ExtractWav,
@@ -114,6 +114,8 @@ namespace DropFetch.Core
         public string PlaylistRange { get; set; }
         public double SpeedLimitMBps { get; set; }
         public bool CopyFileOnComplete { get; set; }
+        public double DiscordTargetMb { get; set; }
+        public bool PreferHardwareEncoding { get; set; }
 
         public DownloadOptions()
         {
@@ -133,6 +135,8 @@ namespace DropFetch.Core
             PlaylistRange = "";
             SpeedLimitMBps = 0.0;
             CopyFileOnComplete = false;
+            DiscordTargetMb = AppMeta.DefaultDiscordTargetMb;
+            PreferHardwareEncoding = true;
         }
 
         public DownloadOptions Clone()
@@ -154,6 +158,8 @@ namespace DropFetch.Core
             copy.PlaylistRange = PlaylistRange;
             copy.SpeedLimitMBps = SpeedLimitMBps;
             copy.CopyFileOnComplete = CopyFileOnComplete;
+            copy.DiscordTargetMb = DiscordTargetMb;
+            copy.PreferHardwareEncoding = PreferHardwareEncoding;
             return copy;
         }
     }
@@ -237,6 +243,8 @@ namespace DropFetch.Core
         public bool MinimizeToTray { get; set; }
         public bool TrayNotifications { get; set; }
         public string LastPresetId { get; set; }
+        public double DefaultDiscordTargetMb { get; set; }
+        public bool PreferHardwareEncoding { get; set; }
 
         public AppSettings()
         {
@@ -253,6 +261,8 @@ namespace DropFetch.Core
             MinimizeToTray = false;
             TrayNotifications = true;
             LastPresetId = "1080p-mp4";
+            DefaultDiscordTargetMb = AppMeta.DefaultDiscordTargetMb;
+            PreferHardwareEncoding = true;
         }
 
         public AppSettings Clone()
@@ -271,6 +281,8 @@ namespace DropFetch.Core
             copy.MinimizeToTray = MinimizeToTray;
             copy.TrayNotifications = TrayNotifications;
             copy.LastPresetId = LastPresetId;
+            copy.DefaultDiscordTargetMb = DefaultDiscordTargetMb;
+            copy.PreferHardwareEncoding = PreferHardwareEncoding;
             return copy;
         }
 
@@ -355,17 +367,19 @@ namespace DropFetch.Core
         public double TargetMaxMegabytes { get; set; }
         public int GifFps { get; set; }
         public int GifWidth { get; set; }
+        public bool PreferHardwareEncoding { get; set; }
 
         public LocalToolRequest()
         {
             InputFilePath = "";
             OutputFilePath = "";
-            Action = LocalToolAction.Discord10Mb;
+            Action = LocalToolAction.Discord20Mb;
             TrimStart = "";
             TrimEnd = "";
-            TargetMaxMegabytes = 9.5;
+            TargetMaxMegabytes = AppMeta.DefaultDiscordTargetMb;
             GifFps = 15;
             GifWidth = 480;
+            PreferHardwareEncoding = true;
         }
     }
 
@@ -386,7 +400,8 @@ namespace DropFetch.Core
     public static class AppMeta
     {
         public const string Name = "DropFetch";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string Tagline = "Native Windows Media Downloader & Clip Studio";
+        public const double DefaultDiscordTargetMb = 19.5;
     }
 }

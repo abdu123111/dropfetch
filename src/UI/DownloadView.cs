@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 using DropFetch.Core;
@@ -76,6 +77,102 @@ namespace DropFetch.UI
                 }
                 Rectangle iconRect = new Rectangle((Width - size) / 2, (Height - size) / 2, size, size);
                 Theme.DrawGlyph(g, _iconKey, iconRect, _iconColor, 1.6f);
+            }
+        }
+
+        private sealed class ClearUrlButton : Control
+        {
+            private bool _isHovered;
+            private bool _isPressed;
+
+            public ClearUrlButton()
+            {
+                _isHovered = false;
+                _isPressed = false;
+
+                SetStyle(
+                    ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.OptimizedDoubleBuffer |
+                    ControlStyles.ResizeRedraw |
+                    ControlStyles.UserPaint,
+                    true);
+                UpdateStyles();
+
+                Size = new Size(26, 26);
+                BackColor = Theme.BgSurface;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+            }
+
+            protected override void OnMouseEnter(EventArgs e)
+            {
+                base.OnMouseEnter(e);
+                _isHovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                base.OnMouseLeave(e);
+                _isHovered = false;
+                _isPressed = false;
+                Invalidate();
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button == MouseButtons.Left)
+                {
+                    _isPressed = true;
+                    Invalidate();
+                }
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                if (_isPressed)
+                {
+                    _isPressed = false;
+                    Invalidate();
+                }
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs pevent)
+            {
+                // Painted in OnPaint.
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (Width <= 0 || Height <= 0)
+                {
+                    return;
+                }
+
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+
+                using (SolidBrush outer = new SolidBrush(Theme.BgSurface))
+                {
+                    g.FillRectangle(outer, ClientRectangle);
+                }
+
+                if (_isHovered || _isPressed)
+                {
+                    Color fill = _isPressed ? Theme.BorderSubtle : Theme.BgSurfaceAlt;
+                    Rectangle pill = new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3));
+                    using (GraphicsPath path = Theme.CreateRoundedRect(pill, pill.Height / 2))
+                    using (SolidBrush fillBrush = new SolidBrush(fill))
+                    {
+                        g.FillPath(fillBrush, path);
+                    }
+                }
+
+                Color glyphColor = _isHovered || _isPressed ? Theme.TextPrimary : Theme.TextMuted;
+                Rectangle glyphRect = new Rectangle((Width - 10) / 2, (Height - 10) / 2, 10, 10);
+                Theme.DrawGlyph(g, "win-close", glyphRect, glyphColor, 1.45f);
             }
         }
 
@@ -734,6 +831,7 @@ namespace DropFetch.UI
         private readonly GlyphIconBox _urlGlyphBox;
         private readonly TextBox _txtUrl;
         private readonly Label _lblUrlPlaceholder;
+        private readonly ClearUrlButton _btnClearUrl;
         private readonly AccentButton _btnPaste;
         private readonly AccentButton _btnBatch;
         private readonly AccentButton _btnFetch;
@@ -767,6 +865,12 @@ namespace DropFetch.UI
         private readonly ChipToggle _chipAudioWav;
         private readonly ChipToggle[] _audioFormatChips;
 
+        private readonly ChipToggle _chipDiscord20;
+        private readonly ChipToggle _chipDiscord50;
+        private readonly ChipToggle _chipDiscord100;
+        private readonly ChipToggle _chipDiscord10;
+        private readonly ChipToggle[] _discordSizeChips;
+
         private readonly PillBadge _badgeModeInfo;
 
         // 4B. Compact Options Card
@@ -795,12 +899,14 @@ namespace DropFetch.UI
         private readonly Panel _actionBar;
         private readonly AccentButton _btnDownloadNow;
         private readonly AccentButton _btnAddToQueue;
+        private readonly AccentButton _btnCopyCli;
         private readonly Label _lblDockSummary;
 
         // Runtime State
         private MediaInfo _prefetchedInfo;
         private VideoQuality _selectedVideoQuality;
         private DownloadMode _selectedAudioMode;
+        private double _selectedDiscordTargetMb;
         private int _fetchGeneration;
         private bool _isFetching;
         private bool _showingMediaDetail;
@@ -828,6 +934,7 @@ namespace DropFetch.UI
             _resolvedOutputDir = "";
             _selectedVideoQuality = VideoQuality.Q1080p;
             _selectedAudioMode = DownloadMode.AudioMp3;
+            _selectedDiscordTargetMb = NormalizeDiscordTargetMb(_currentSettings.DefaultDiscordTargetMb);
             _activeValidationError = "";
 
             _toolTip = new ToolTip();
@@ -900,6 +1007,13 @@ namespace DropFetch.UI
             _lblUrlPlaceholder.MouseEnter += OnUrlBarMouseEnter;
             _lblUrlPlaceholder.MouseLeave += OnUrlBarMouseLeave;
 
+            _btnClearUrl = new ClearUrlButton();
+            _btnClearUrl.Visible = false;
+            _btnClearUrl.Click += OnClearUrlClick;
+            _btnClearUrl.MouseEnter += OnUrlBarMouseEnter;
+            _btnClearUrl.MouseLeave += OnUrlBarMouseLeave;
+            _toolTip.SetToolTip(_btnClearUrl, "Clear URL");
+
             _btnPaste = new AccentButton();
             _btnPaste.Text = "Paste";
             _btnPaste.IconKey = "paste";
@@ -938,6 +1052,7 @@ namespace DropFetch.UI
             _urlBar.Controls.Add(_urlGlyphBox);
             _urlBar.Controls.Add(_txtUrl);
             _urlBar.Controls.Add(_lblUrlPlaceholder);
+            _urlBar.Controls.Add(_btnClearUrl);
             _urlBar.Controls.Add(_btnPaste);
             _urlBar.Controls.Add(_btnBatch);
             _urlBar.Controls.Add(_btnFetch);
@@ -1037,7 +1152,7 @@ namespace DropFetch.UI
             // 4A. Segmented Mode & Quality Deck
             _segMode = new SegmentedControl();
             _segMode.CornerRadius = 9;
-            _segMode.SetSegments(new string[] { "Video MP4", "Audio", "Discord 10MB", "GIF" }, null);
+            _segMode.SetSegments(new string[] { "Video MP4", "Audio", "Discord 20MB", "GIF" }, null);
             _segMode.SelectedIndex = SegVideoMp4;
             _segMode.SelectedIndexChanged += OnModeSegmentChanged;
 
@@ -1060,8 +1175,22 @@ namespace DropFetch.UI
                 _audioFormatChips[i].CheckedChanged += OnAudioFormatChipChanged;
             }
 
+            _chipDiscord20 = CreateRadioChip("20 MB", 19.5, 62);
+            _chipDiscord50 = CreateRadioChip("50 MB", 48.0, 62);
+            _chipDiscord100 = CreateRadioChip("100 MB", 96.0, 68);
+            _chipDiscord10 = CreateRadioChip("10 MB", 9.5, 62);
+            _toolTip.SetToolTip(_chipDiscord20, "Target <= 19.5 MB (safety headroom for 20 MB Discord limit)");
+            _toolTip.SetToolTip(_chipDiscord50, "Target <= 48 MB (safety headroom for 50 MB Nitro Basic limit)");
+            _toolTip.SetToolTip(_chipDiscord100, "Target <= 96 MB (safety headroom for 100 MB Nitro limit)");
+            _toolTip.SetToolTip(_chipDiscord10, "Target <= 9.5 MB (legacy 10 MB Discord limit)");
+            _discordSizeChips = new ChipToggle[] { _chipDiscord20, _chipDiscord50, _chipDiscord100, _chipDiscord10 };
+            for (int i = 0; i < _discordSizeChips.Length; i++)
+            {
+                _discordSizeChips[i].CheckedChanged += OnDiscordSizeChipChanged;
+            }
+
             _badgeModeInfo = new PillBadge();
-            _badgeModeInfo.BadgeText = "Auto-fit <= 9.5 MB for free Discord";
+            _badgeModeInfo.BadgeText = "Palette-optimized looping GIF";
             _badgeModeInfo.BadgeColor = Theme.TextSecondary;
             _badgeModeInfo.ShowDot = true;
             _badgeModeInfo.Font = Theme.FontSmall;
@@ -1193,6 +1322,18 @@ namespace DropFetch.UI
             _btnAddToQueue.Font = Theme.FontBodyBold;
             _btnAddToQueue.Click += OnAddToQueueClick;
 
+            _btnCopyCli = new AccentButton();
+            _btnCopyCli.Text = "Copy CLI";
+            _btnCopyCli.IconKey = "copy";
+            _btnCopyCli.BaseColor = Theme.BorderStrong;
+            _btnCopyCli.HoverColor = Theme.TextSecondary;
+            _btnCopyCli.ForeColor = Theme.TextSecondary;
+            _btnCopyCli.CornerRadius = 9;
+            _btnCopyCli.IsOutline = true;
+            _btnCopyCli.Font = Theme.FontSmall;
+            _btnCopyCli.Click += OnCopyCliClick;
+            _toolTip.SetToolTip(_btnCopyCli, "Copy exact yt-dlp command for current URL and options");
+
             _lblDockSummary = new Label();
             _lblDockSummary.Text = "";
             _lblDockSummary.Font = Theme.FontSmall;
@@ -1204,6 +1345,7 @@ namespace DropFetch.UI
 
             _actionBar.Controls.Add(_btnDownloadNow);
             _actionBar.Controls.Add(_btnAddToQueue);
+            _actionBar.Controls.Add(_btnCopyCli);
             _actionBar.Controls.Add(_lblDockSummary);
 
             // Add all sections to scroll host
@@ -1219,6 +1361,10 @@ namespace DropFetch.UI
             for (int i = 0; i < _audioFormatChips.Length; i++)
             {
                 _scrollHost.Controls.Add(_audioFormatChips[i]);
+            }
+            for (int i = 0; i < _discordSizeChips.Length; i++)
+            {
+                _scrollHost.Controls.Add(_discordSizeChips[i]);
             }
             _scrollHost.Controls.Add(_badgeModeInfo);
             _scrollHost.Controls.Add(_optionsCard);
@@ -1252,6 +1398,7 @@ namespace DropFetch.UI
             _txtUrl.Text = clean;
             _txtUrl.SelectionStart = _txtUrl.Text.Length;
             _lblUrlPlaceholder.Visible = _txtUrl.Text.Length == 0;
+            UpdateUrlClearButtonVisibility();
             ClearValidationError();
 
             if (PlatformDetector.IsValidHttpUrl(clean))
@@ -1262,6 +1409,24 @@ namespace DropFetch.UI
             {
                 ResetPreviewToReady();
             }
+        }
+
+        public void PasteFromClipboardAndPreview()
+        {
+            if (this.IsDisposed)
+            {
+                return;
+            }
+            if (this.InvokeRequired)
+            {
+                if (this.IsHandleCreated)
+                {
+                    this.BeginInvoke(new Action(PasteFromClipboardAndPreview));
+                }
+                return;
+            }
+
+            PasteClipboardIntoUrlBar();
         }
 
         public void UpdateSettings(AppSettings settings)
@@ -1281,6 +1446,8 @@ namespace DropFetch.UI
 
             _currentSettings = settings != null ? settings.Clone() : new AppSettings();
             ApplySettingsToControls(_currentSettings, false);
+            SyncModeControls();
+            UpdatePreviewMetaDisplay();
             UpdateDockSummary();
             LayoutAll();
         }
@@ -1367,6 +1534,7 @@ namespace DropFetch.UI
 
             _cmbCookies.SelectedIndex = CookiesToIndex(settings.DefaultCookies);
             _chipCopyForDiscord.Checked = settings.CopyFileOnComplete;
+            _selectedDiscordTargetMb = NormalizeDiscordTargetMb(settings.DefaultDiscordTargetMb);
 
             if (applyPreset)
             {
@@ -1408,7 +1576,7 @@ namespace DropFetch.UI
                     _segMode.SelectedIndex = SegAudio;
                     _selectedAudioMode = temp.Mode;
                 }
-                else if (temp.Mode == DownloadMode.Discord10Mb)
+                else if (temp.Mode == DownloadMode.Discord20Mb)
                 {
                     _segMode.SelectedIndex = SegDiscord;
                 }
@@ -1425,6 +1593,15 @@ namespace DropFetch.UI
             }
 
             SyncModeControls();
+        }
+
+        private static double NormalizeDiscordTargetMb(double raw)
+        {
+            if (double.IsNaN(raw) || double.IsInfinity(raw) || raw < 1.0 || raw > 500.0)
+            {
+                return AppMeta.DefaultDiscordTargetMb;
+            }
+            return raw;
         }
 
         private static VideoQuality NormalizeVideoQuality(VideoQuality quality)
@@ -1596,6 +1773,7 @@ namespace DropFetch.UI
         {
             string url = _txtUrl.Text.Trim();
             _lblUrlPlaceholder.Visible = _txtUrl.Text.Length == 0;
+            UpdateUrlClearButtonVisibility();
             ClearValidationError();
 
             bool staleFetched = _prefetchedInfo != null &&
@@ -1655,7 +1833,30 @@ namespace DropFetch.UI
             }
         }
 
+        private void UpdateUrlClearButtonVisibility()
+        {
+            bool shouldShow = _txtUrl.Text.Length > 0;
+            if (_btnClearUrl.Visible != shouldShow)
+            {
+                _btnClearUrl.Visible = shouldShow;
+                LayoutUrlInputBounds();
+            }
+        }
+
+        private void OnClearUrlClick(object sender, EventArgs e)
+        {
+            _txtUrl.Clear();
+            ResetPreviewToReady();
+            ClearValidationError();
+            _txtUrl.Focus();
+        }
+
         private void OnPasteClick(object sender, EventArgs e)
+        {
+            PasteClipboardIntoUrlBar();
+        }
+
+        private void PasteClipboardIntoUrlBar()
         {
             try
             {
@@ -1918,19 +2119,7 @@ namespace DropFetch.UI
                 : "LIVE";
             _thumbBox.DurationOverlay = durationText;
 
-            string maxResText = info.MaxHeight > 0
-                ? string.Format("{0}p Max", info.MaxHeight)
-                : "Auto Resolution";
-            string sizeText = info.EstimatedBytes > 0
-                ? string.Format("~{0}", PlatformDetector.FormatBytes(info.EstimatedBytes))
-                : "Size Auto";
-
-            _lblPreviewMeta.Text = string.Format(
-                "{0}  \u00B7  {1}  \u00B7  {2}",
-                maxResText,
-                sizeText,
-                durationText);
-            _lblPreviewMeta.ForeColor = Theme.TextMuted;
+            UpdatePreviewMetaDisplay();
 
             _lblPreviewState.Text = "";
             _lblPreviewState.Visible = false;
@@ -1965,6 +2154,51 @@ namespace DropFetch.UI
                     }));
                 });
             }
+        }
+
+        private void UpdatePreviewMetaDisplay()
+        {
+            if (_prefetchedInfo == null || !_showingMediaDetail || _isFetching)
+            {
+                return;
+            }
+
+            string durationText = _prefetchedInfo.DurationSeconds > 0
+                ? PlatformDetector.FormatTimestamp(_prefetchedInfo.DurationSeconds)
+                : "LIVE";
+            string maxResText = _prefetchedInfo.MaxHeight > 0
+                ? string.Format("{0}p Max", _prefetchedInfo.MaxHeight)
+                : "Auto Resolution";
+            string sizeText = _prefetchedInfo.EstimatedBytes > 0
+                ? string.Format("~{0}", PlatformDetector.FormatBytes(_prefetchedInfo.EstimatedBytes))
+                : "Size Auto";
+
+            string meta = string.Format(
+                "{0}  \u00B7  {1}  \u00B7  {2}",
+                maxResText,
+                sizeText,
+                durationText);
+
+            if (_segMode.SelectedIndex == SegDiscord && _prefetchedInfo.EstimatedBytes > 0)
+            {
+                long targetBytes = (long)(_selectedDiscordTargetMb * 1024.0 * 1024.0);
+                if (_prefetchedInfo.EstimatedBytes <= targetBytes)
+                {
+                    meta = meta + "  \u00B7  Fits target directly";
+                    _lblPreviewMeta.ForeColor = Theme.Success;
+                }
+                else
+                {
+                    meta = meta + "  \u00B7  Will smart-compress";
+                    _lblPreviewMeta.ForeColor = Theme.Warning;
+                }
+            }
+            else
+            {
+                _lblPreviewMeta.ForeColor = Theme.TextMuted;
+            }
+
+            _lblPreviewMeta.Text = meta;
         }
 
         private void ClearThumbnailImage()
@@ -2003,8 +2237,9 @@ namespace DropFetch.UI
         private void OnModeSegmentChanged(object sender, EventArgs e)
         {
             SyncModeControls();
+            UpdatePreviewMetaDisplay();
             UpdateDockSummary();
-            LayoutModeDeckRow();
+            LayoutAll();
         }
 
         private void OnVideoQualityChipChanged(object sender, EventArgs e)
@@ -2067,6 +2302,37 @@ namespace DropFetch.UI
             UpdateDockSummary();
         }
 
+        private void OnDiscordSizeChipChanged(object sender, EventArgs e)
+        {
+            if (_updatingModeChips)
+            {
+                return;
+            }
+
+            ChipToggle clicked = sender as ChipToggle;
+            if (clicked == null || !(clicked.Tag is double))
+            {
+                return;
+            }
+
+            _updatingModeChips = true;
+            try
+            {
+                _selectedDiscordTargetMb = NormalizeDiscordTargetMb((double)clicked.Tag);
+                for (int i = 0; i < _discordSizeChips.Length; i++)
+                {
+                    _discordSizeChips[i].Checked = object.ReferenceEquals(_discordSizeChips[i], clicked);
+                }
+            }
+            finally
+            {
+                _updatingModeChips = false;
+            }
+
+            UpdatePreviewMetaDisplay();
+            UpdateDockSummary();
+        }
+
         private void SyncModeControls()
         {
             int seg = _segMode.SelectedIndex;
@@ -2091,19 +2357,20 @@ namespace DropFetch.UI
                     chip.Visible = isAudio;
                     chip.Checked = (chip.Tag is DownloadMode) && ((DownloadMode)chip.Tag == _selectedAudioMode);
                 }
+
+                for (int i = 0; i < _discordSizeChips.Length; i++)
+                {
+                    ChipToggle chip = _discordSizeChips[i];
+                    chip.Visible = isDiscord;
+                    chip.Checked = (chip.Tag is double) && (Math.Abs((double)chip.Tag - _selectedDiscordTargetMb) < 0.05);
+                }
             }
             finally
             {
                 _updatingModeChips = false;
             }
 
-            if (isDiscord)
-            {
-                _badgeModeInfo.BadgeText = "Auto-fit <= 9.5 MB for free Discord";
-                _badgeModeInfo.BadgeColor = Theme.Accent;
-                _badgeModeInfo.Visible = true;
-            }
-            else if (isGif)
+            if (isGif)
             {
                 _badgeModeInfo.BadgeText = "Palette-optimized looping GIF";
                 _badgeModeInfo.BadgeColor = Theme.TextSecondary;
@@ -2176,6 +2443,44 @@ namespace DropFetch.UI
             EnqueueCurrentUrl(false);
         }
 
+        private void OnCopyCliClick(object sender, EventArgs e)
+        {
+            string trimStart = GetSafeInputText(_txtTrimStart);
+            string trimEnd = GetSafeInputText(_txtTrimEnd);
+            string trimError;
+            if (!ValidateTrimRange(trimStart, trimEnd, out trimError))
+            {
+                ShowValidationError(trimError);
+                RaiseStatusNotification(trimError);
+                return;
+            }
+
+            string rawUrl = _txtUrl.Text != null ? _txtUrl.Text.Trim() : "";
+            bool hasValidUrl = PlatformDetector.IsValidHttpUrl(rawUrl);
+            string effectiveUrl = hasValidUrl ? rawUrl : (rawUrl.Length > 0 ? rawUrl : "<URL>");
+
+            DownloadOptions opts = BuildCurrentOptions();
+            MediaPlatform platform = hasValidUrl ? PlatformDetector.Detect(rawUrl) : MediaPlatform.Generic;
+            string outDir = _settingsStore != null
+                ? _settingsStore.ResolveOutputDirectory(opts, platform)
+                : _resolvedOutputDir;
+
+            List<string> args = YtDlpArgBuilder.BuildDownloadArgs(effectiveUrl, opts, outDir, "");
+            string command = "yt-dlp " + YtDlpArgBuilder.JoinArgs(args);
+
+            try
+            {
+                Clipboard.SetText(command);
+                RaiseStatusNotification(hasValidUrl
+                    ? "Copied yt-dlp command to clipboard."
+                    : "Copied yt-dlp command template to clipboard.");
+            }
+            catch
+            {
+                RaiseStatusNotification("Could not copy command to clipboard.");
+            }
+        }
+
         private void EnqueueCurrentUrl(bool navigateToQueue)
         {
             string url = _txtUrl.Text.Trim();
@@ -2236,8 +2541,8 @@ namespace DropFetch.UI
             }
             else if (seg == SegDiscord)
             {
-                opts.Mode = DownloadMode.Discord10Mb;
-                opts.Quality = VideoQuality.Q720p;
+                opts.Mode = DownloadMode.Discord20Mb;
+                opts.Quality = _selectedDiscordTargetMb >= 15.0 ? VideoQuality.Q1080p : VideoQuality.Q720p;
             }
             else if (seg == SegGif)
             {
@@ -2250,6 +2555,8 @@ namespace DropFetch.UI
                 opts.Quality = _selectedVideoQuality;
             }
 
+            opts.DiscordTargetMb = _selectedDiscordTargetMb;
+            opts.PreferHardwareEncoding = _currentSettings != null ? _currentSettings.PreferHardwareEncoding : true;
             opts.OutputDirectory = _currentSettings != null ? _currentSettings.OutputDirectory : "";
             opts.AutoSortByPlatform = _currentSettings != null && _currentSettings.AutoSortByPlatform;
             opts.FilenameTemplate = _currentSettings != null ? _currentSettings.FilenameTemplate : opts.FilenameTemplate;
@@ -2312,7 +2619,7 @@ namespace DropFetch.UI
             }
             else if (seg == SegDiscord)
             {
-                parts.Add("Discord <= 9.5 MB");
+                parts.Add(string.Format(CultureInfo.InvariantCulture, "Discord <= {0:0.#} MB", _selectedDiscordTargetMb));
             }
             else if (seg == SegGif)
             {
@@ -2512,19 +2819,14 @@ namespace DropFetch.UI
             _btnPaste.Location = new Point(pasteX, pillBtnTop);
             _btnPaste.Size = new Size(pasteW, pillBtnH);
 
+            const int clearSize = 26;
+            _btnClearUrl.Location = new Point(pasteX - 6 - clearSize, (urlBarH - clearSize) / 2);
+            _btnClearUrl.Size = new Size(clearSize, clearSize);
+
             _urlGlyphBox.Location = new Point(16, (urlBarH - 20) / 2);
             _urlGlyphBox.Size = new Size(20, 20);
 
-            int inputLeft = 46;
-            int inputW = Math.Max(160, pasteX - inputLeft - 10);
-            int textH = Math.Max(20, _txtUrl.PreferredHeight);
-            int textTop = (urlBarH - textH) / 2;
-
-            _txtUrl.Location = new Point(inputLeft, textTop);
-            _txtUrl.Size = new Size(inputW, textH);
-
-            _lblUrlPlaceholder.Location = new Point(inputLeft + 1, textTop);
-            _lblUrlPlaceholder.Size = new Size(inputW - 2, textH);
+            LayoutUrlInputBounds();
 
             y += urlBarH + 16;
 
@@ -2565,11 +2867,11 @@ namespace DropFetch.UI
 
             // 4A. Segmented Mode & Adaptive Quality Row
             _segMode.Location = new Point(padX, y + scrollY);
-            int segW = availW >= 780 ? 452 : 388;
+            int segW = availW >= 740 ? 464 : 408;
             _segMode.Size = new Size(segW, 38);
-            LayoutModeDeckRow();
+            int modeDeckH = LayoutModeDeckRow();
 
-            y += 38 + 12;
+            y += modeDeckH + 12;
 
             // 4B. Compact Options Card
             _optionsCard.Location = new Point(padX, y + scrollY);
@@ -2589,7 +2891,10 @@ namespace DropFetch.UI
             _btnAddToQueue.Location = new Point(_btnDownloadNow.Right + 10, 1);
             _btnAddToQueue.Size = new Size(152, 42);
 
-            int summaryX = _btnAddToQueue.Right + 16;
+            _btnCopyCli.Location = new Point(_btnAddToQueue.Right + 10, 1);
+            _btnCopyCli.Size = new Size(104, 42);
+
+            int summaryX = _btnCopyCli.Right + 14;
             _lblDockSummary.Location = new Point(summaryX, 4);
             _lblDockSummary.Size = new Size(Math.Max(120, availW - summaryX), 36);
 
@@ -2597,7 +2902,23 @@ namespace DropFetch.UI
             _scrollHost.AutoScrollMinSize = new Size(0, y);
         }
 
-        private void LayoutModeDeckRow()
+        private void LayoutUrlInputBounds()
+        {
+            const int urlBarH = 54;
+            const int inputLeft = 46;
+            int rightLimit = _btnClearUrl.Visible ? (_btnClearUrl.Left - 6) : (_btnPaste.Left - 10);
+            int inputW = Math.Max(140, rightLimit - inputLeft);
+            int textH = Math.Max(20, _txtUrl.PreferredHeight);
+            int textTop = (urlBarH - textH) / 2;
+
+            _txtUrl.Location = new Point(inputLeft, textTop);
+            _txtUrl.Size = new Size(inputW, textH);
+
+            _lblUrlPlaceholder.Location = new Point(inputLeft + 1, textTop);
+            _lblUrlPlaceholder.Size = new Size(Math.Max(100, inputW - 2), textH);
+        }
+
+        private int LayoutModeDeckRow()
         {
             int padX = 28;
             int availW = _scrollHost.ClientSize.Width - (padX * 2);
@@ -2607,39 +2928,91 @@ namespace DropFetch.UI
             }
 
             int rightEdge = padX + availW;
-            int chipY = _segMode.Top + 3;
+            int segRight = _segMode.Right;
+            int inlineY = _segMode.Top + 3;
+            int wrappedY = _segMode.Bottom + 8;
             const int chipGap = 8;
 
-            // Video quality chips (right-aligned)
-            int x = rightEdge;
-            for (int i = _videoQualityChips.Length - 1; i >= 0; i--)
-            {
-                ChipToggle chip = _videoQualityChips[i];
-                x -= chip.Width;
-                chip.Location = new Point(x, chipY);
-                x -= chipGap;
-            }
+            bool videoWraps = ComputeChipRowWidth(_videoQualityChips, chipGap) > (rightEdge - segRight - 12);
+            bool audioWraps = ComputeChipRowWidth(_audioFormatChips, chipGap) > (rightEdge - segRight - 12);
+            bool discordWraps = ComputeChipRowWidth(_discordSizeChips, chipGap) > (rightEdge - segRight - 12);
 
-            // Audio format chips (right-aligned)
-            x = rightEdge;
-            for (int i = _audioFormatChips.Length - 1; i >= 0; i--)
-            {
-                ChipToggle chip = _audioFormatChips[i];
-                x -= chip.Width;
-                chip.Location = new Point(x, chipY);
-                x -= chipGap;
-            }
+            PlaceChipRow(_videoQualityChips, padX, rightEdge, inlineY, wrappedY, chipGap, videoWraps);
+            PlaceChipRow(_audioFormatChips, padX, rightEdge, inlineY, wrappedY, chipGap, audioWraps);
+            PlaceChipRow(_discordSizeChips, padX, rightEdge, inlineY, wrappedY, chipGap, discordWraps);
 
-            // Info pill for Discord / GIF modes (right-aligned)
+            // Info pill for GIF mode (right-aligned)
             Size infoSz = TextRenderer.MeasureText(
                 _badgeModeInfo.BadgeText,
                 _badgeModeInfo.Font,
                 new Size(400, 26),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            int maxInfoW = Math.Max(140, rightEdge - _segMode.Right - 14);
+            int maxInfoW = Math.Max(140, rightEdge - segRight - 14);
             int infoW = Math.Min(maxInfoW, Math.Max(160, infoSz.Width + 32));
             _badgeModeInfo.Size = new Size(infoW, 28);
             _badgeModeInfo.Location = new Point(rightEdge - infoW, _segMode.Top + 5);
+
+            int seg = _segMode.SelectedIndex;
+            bool activeWrapped = (seg == SegVideoMp4 && videoWraps) ||
+                                 (seg == SegAudio && audioWraps) ||
+                                 (seg == SegDiscord && discordWraps);
+            return activeWrapped ? 78 : 38;
+        }
+
+        private static int ComputeChipRowWidth(ChipToggle[] chips, int gap)
+        {
+            if (chips == null || chips.Length == 0)
+            {
+                return 0;
+            }
+
+            int total = 0;
+            for (int i = 0; i < chips.Length; i++)
+            {
+                if (i > 0)
+                {
+                    total += gap;
+                }
+                total += chips[i].Width;
+            }
+            return total;
+        }
+
+        private static void PlaceChipRow(
+            ChipToggle[] chips,
+            int leftEdge,
+            int rightEdge,
+            int inlineY,
+            int wrappedY,
+            int gap,
+            bool wrap)
+        {
+            if (chips == null || chips.Length == 0)
+            {
+                return;
+            }
+
+            if (wrap)
+            {
+                int x = leftEdge;
+                for (int i = 0; i < chips.Length; i++)
+                {
+                    ChipToggle chip = chips[i];
+                    chip.Location = new Point(x, wrappedY);
+                    x += chip.Width + gap;
+                }
+            }
+            else
+            {
+                int x = rightEdge;
+                for (int i = chips.Length - 1; i >= 0; i--)
+                {
+                    ChipToggle chip = chips[i];
+                    x -= chip.Width;
+                    chip.Location = new Point(x, inlineY);
+                    x -= gap;
+                }
+            }
         }
 
         private int LayoutOptionsCard(int cardWidth)

@@ -31,6 +31,7 @@ namespace DropFetch.Services
             public string TrimStart;
             public string TrimEnd;
             public double TargetMaxMegabytes;
+            public bool PreferHardwareEncoding;
             public int GifFps;
             public int GifWidth;
         }
@@ -39,6 +40,14 @@ namespace DropFetch.Services
         {
             public bool Ok;
             public string OutputPath;
+            public string ErrorMessage;
+        }
+
+        private sealed class FfmpegPassResult
+        {
+            public bool Cancelled;
+            public bool StartFailed;
+            public int ExitCode;
             public string ErrorMessage;
         }
 
@@ -136,8 +145,8 @@ namespace DropFetch.Services
 
             switch (action)
             {
-                case LocalToolAction.Discord10Mb:
-                    suffix = "_discord10mb";
+                case LocalToolAction.Discord20Mb:
+                    suffix = "_discord20mb";
                     extension = ".mp4";
                     break;
                 case LocalToolAction.LosslessTrim:
@@ -246,7 +255,12 @@ namespace DropFetch.Services
             snapshot.Action = request.Action;
             snapshot.TrimStart = request.TrimStart != null ? request.TrimStart.Trim() : string.Empty;
             snapshot.TrimEnd = request.TrimEnd != null ? request.TrimEnd.Trim() : string.Empty;
-            snapshot.TargetMaxMegabytes = request.TargetMaxMegabytes > 0.0 ? request.TargetMaxMegabytes : 9.5;
+            snapshot.TargetMaxMegabytes = (!double.IsNaN(request.TargetMaxMegabytes) &&
+                !double.IsInfinity(request.TargetMaxMegabytes) &&
+                request.TargetMaxMegabytes > 0.0)
+                ? request.TargetMaxMegabytes
+                : AppMeta.DefaultDiscordTargetMb;
+            snapshot.PreferHardwareEncoding = request.PreferHardwareEncoding;
             snapshot.GifFps = request.GifFps > 0 ? request.GifFps : 15;
             snapshot.GifWidth = request.GifWidth > 0 ? request.GifWidth : 480;
 
@@ -395,6 +409,32 @@ namespace DropFetch.Services
 
             double effectiveDuration = ComputeEffectiveDuration(probedDuration, hasStart, startSeconds, hasEnd, endSeconds);
 
+            bool usesH264Encoder = (req.Action == LocalToolAction.Discord20Mb || req.Action == LocalToolAction.ConvertMp4);
+            string videoEncoder = "libx264";
+            if (usesH264Encoder && req.PreferHardwareEncoding)
+            {
+                string detected = string.Empty;
+                try
+                {
+                    detected = _engineManager.DetectHardwareH264Encoder(engine);
+                }
+                catch
+                {
+                    detected = string.Empty;
+                }
+
+                if (!string.IsNullOrWhiteSpace(detected))
+                {
+                    videoEncoder = detected.Trim();
+                }
+
+                if (IsCancelRequested())
+                {
+                    res.ErrorMessage = "Operation cancelled.";
+                    return res;
+                }
+            }
+
             List<string> args = BuildFfmpegArgs(
                 req,
                 outputPath,
@@ -402,9 +442,106 @@ namespace DropFetch.Services
                 hasStart,
                 startSeconds,
                 hasEnd,
-                endSeconds);
+                endSeconds,
+                videoEncoder);
 
-            string actionLabel = GetActionVerb(req.Action);
+            string progressLabel = FormatProgressActionLabel(req.Action, usesH264Encoder, videoEncoder);
+            FfmpegPassResult passResult = RunFfmpegProcess(
+                engine.FfmpegPath,
+                args,
+                outputPath,
+                effectiveDuration,
+                progressLabel,
+                onProgress);
+
+            if (passResult.Cancelled || IsCancelRequested())
+            {
+                TryDeleteFile(outputPath);
+                res.ErrorMessage = "Operation cancelled.";
+                return res;
+            }
+
+            if (passResult.ExitCode != 0)
+            {
+                TryDeleteFile(outputPath);
+
+                bool usedHardwareEncoder = usesH264Encoder &&
+                    !string.Equals(videoEncoder, "libx264", StringComparison.OrdinalIgnoreCase);
+
+                if (usedHardwareEncoder && !passResult.StartFailed && !IsCancelRequested())
+                {
+                    ReportProgress(
+                        onProgress,
+                        0.0,
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "{0} unavailable, falling back to libx264...",
+                            FormatEncoderDisplayName(videoEncoder)),
+                        outputPath);
+
+                    videoEncoder = "libx264";
+                    args = BuildFfmpegArgs(
+                        req,
+                        outputPath,
+                        effectiveDuration,
+                        hasStart,
+                        startSeconds,
+                        hasEnd,
+                        endSeconds,
+                        videoEncoder);
+
+                    progressLabel = FormatProgressActionLabel(req.Action, usesH264Encoder, videoEncoder);
+                    passResult = RunFfmpegProcess(
+                        engine.FfmpegPath,
+                        args,
+                        outputPath,
+                        effectiveDuration,
+                        progressLabel,
+                        onProgress);
+
+                    if (passResult.Cancelled || IsCancelRequested())
+                    {
+                        TryDeleteFile(outputPath);
+                        res.ErrorMessage = "Operation cancelled.";
+                        return res;
+                    }
+                }
+            }
+
+            if (passResult.ExitCode != 0)
+            {
+                TryDeleteFile(outputPath);
+                res.ErrorMessage = passResult.ErrorMessage;
+                return res;
+            }
+
+            if (!File.Exists(outputPath))
+            {
+                res.ErrorMessage = "FFmpeg finished, but the output file was not created.";
+                return res;
+            }
+
+            ReportProgress(onProgress, 100.0, "Completed", outputPath);
+            res.Ok = true;
+            res.OutputPath = outputPath;
+            res.ErrorMessage = string.Empty;
+            return res;
+        }
+
+        private FfmpegPassResult RunFfmpegProcess(
+            string ffmpegPath,
+            List<string> args,
+            string outputPath,
+            double effectiveDuration,
+            string actionLabel,
+            Action<LocalToolProgress> onProgress)
+        {
+            FfmpegPassResult passResult = new FfmpegPassResult();
+            passResult.Cancelled = false;
+            passResult.StartFailed = false;
+            passResult.ExitCode = -1;
+            passResult.ErrorMessage = string.Empty;
+
             ReportProgress(onProgress, 0.0, actionLabel + "...", outputPath);
 
             StringBuilder stderrBuilder = new StringBuilder();
@@ -413,7 +550,7 @@ namespace DropFetch.Services
             long lastReportTicks = 0;
 
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = engine.FfmpegPath;
+            psi.FileName = ffmpegPath;
             psi.Arguments = YtDlpArgBuilder.JoinArgs(args);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -500,64 +637,69 @@ namespace DropFetch.Services
 
                 if (!proc.Start())
                 {
-                    res.ErrorMessage = "Failed to start FFmpeg process.";
-                    return res;
+                    passResult.StartFailed = true;
+                    passResult.ErrorMessage = "Failed to start FFmpeg process.";
+                    return passResult;
                 }
 
                 try
                 {
-                    proc.StandardInput.Close();
-                }
-                catch
-                {
-                    // Ignore stdin close errors.
-                }
-
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                bool cancelImmediately = false;
-                lock (_sync)
-                {
-                    _activeProcess = proc;
-                    cancelImmediately = _cancelRequested;
-                }
-
-                if (cancelImmediately)
-                {
                     try
                     {
-                        if (!proc.HasExited)
-                        {
-                            proc.Kill();
-                        }
+                        proc.StandardInput.Close();
                     }
                     catch
                     {
+                        // Ignore stdin close errors.
                     }
-                }
 
-                proc.WaitForExit();
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
 
-                lock (_sync)
-                {
-                    if (_activeProcess == proc)
+                    bool cancelImmediately = false;
+                    lock (_sync)
                     {
-                        _activeProcess = null;
+                        _activeProcess = proc;
+                        cancelImmediately = _cancelRequested;
+                    }
+
+                    if (cancelImmediately)
+                    {
+                        try
+                        {
+                            if (!proc.HasExited)
+                            {
+                                proc.Kill();
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    proc.WaitForExit();
+                }
+                finally
+                {
+                    lock (_sync)
+                    {
+                        if (_activeProcess == proc)
+                        {
+                            _activeProcess = null;
+                        }
                     }
                 }
 
                 if (IsCancelRequested())
                 {
-                    TryDeleteFile(outputPath);
-                    res.ErrorMessage = "Operation cancelled.";
-                    return res;
+                    passResult.Cancelled = true;
+                    passResult.ErrorMessage = "Operation cancelled.";
+                    return passResult;
                 }
 
+                passResult.ExitCode = proc.ExitCode;
                 if (proc.ExitCode != 0)
                 {
-                    TryDeleteFile(outputPath);
-
                     string stderrText;
                     lock (stderrLock)
                     {
@@ -573,22 +715,11 @@ namespace DropFetch.Services
                             proc.ExitCode);
                     }
 
-                    res.ErrorMessage = friendly;
-                    return res;
+                    passResult.ErrorMessage = friendly;
                 }
             }
 
-            if (!File.Exists(outputPath))
-            {
-                res.ErrorMessage = "FFmpeg finished, but the output file was not created.";
-                return res;
-            }
-
-            ReportProgress(onProgress, 100.0, "Completed", outputPath);
-            res.Ok = true;
-            res.OutputPath = outputPath;
-            res.ErrorMessage = string.Empty;
-            return res;
+            return passResult;
         }
 
         private static List<string> BuildFfmpegArgs(
@@ -598,16 +729,20 @@ namespace DropFetch.Services
             bool hasStart,
             double startSeconds,
             bool hasEnd,
-            double endSeconds)
+            double endSeconds,
+            string videoEncoder)
         {
-            if (req.Action == LocalToolAction.Discord10Mb)
+            string normalizedEncoder = string.IsNullOrWhiteSpace(videoEncoder) ? "libx264" : videoEncoder.Trim();
+
+            if (req.Action == LocalToolAction.Discord20Mb)
             {
                 double durationForBitrate = effectiveDuration > 0.0 ? effectiveDuration : 30.0;
                 List<string> discordArgs = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
                     req.InputFilePath,
                     outputPath,
                     durationForBitrate,
-                    req.TargetMaxMegabytes);
+                    req.TargetMaxMegabytes,
+                    normalizedEncoder);
 
                 if (discordArgs == null)
                 {
@@ -679,12 +814,7 @@ namespace DropFetch.Services
                     break;
 
                 case LocalToolAction.ConvertMp4:
-                    args.Add("-c:v");
-                    args.Add("libx264");
-                    args.Add("-preset");
-                    args.Add("medium");
-                    args.Add("-crf");
-                    args.Add("21");
+                    AppendConvertMp4VideoArgs(args, normalizedEncoder);
                     args.Add("-c:a");
                     args.Add("aac");
                     args.Add("-b:a");
@@ -710,6 +840,58 @@ namespace DropFetch.Services
 
             args.Add(outputPath);
             return args;
+        }
+
+        private static void AppendConvertMp4VideoArgs(List<string> args, string videoEncoder)
+        {
+            if (string.Equals(videoEncoder, "h264_nvenc", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_nvenc");
+                args.Add("-preset");
+                args.Add("p4");
+                args.Add("-rc");
+                args.Add("vbr");
+                args.Add("-cq");
+                args.Add("21");
+                args.Add("-b:v");
+                args.Add("0");
+                args.Add("-pix_fmt");
+                args.Add("yuv420p");
+            }
+            else if (string.Equals(videoEncoder, "h264_amf", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_amf");
+                args.Add("-rc");
+                args.Add("cqp");
+                args.Add("-qp_i");
+                args.Add("21");
+                args.Add("-qp_p");
+                args.Add("21");
+                args.Add("-pix_fmt");
+                args.Add("yuv420p");
+            }
+            else if (string.Equals(videoEncoder, "h264_qsv", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_qsv");
+                args.Add("-preset");
+                args.Add("faster");
+                args.Add("-global_quality");
+                args.Add("21");
+            }
+            else
+            {
+                args.Add("-c:v");
+                args.Add("libx264");
+                args.Add("-preset");
+                args.Add("medium");
+                args.Add("-crf");
+                args.Add("21");
+                args.Add("-pix_fmt");
+                args.Add("yuv420p");
+            }
         }
 
         private static void EnsureOverwriteFlag(List<string> args)
@@ -786,7 +968,7 @@ namespace DropFetch.Services
         {
             switch (action)
             {
-                case LocalToolAction.Discord10Mb:
+                case LocalToolAction.Discord20Mb:
                     return "Compressing for Discord";
                 case LocalToolAction.LosslessTrim:
                     return "Trimming clip";
@@ -801,6 +983,47 @@ namespace DropFetch.Services
                 default:
                     return "Processing media";
             }
+        }
+
+        private static string FormatProgressActionLabel(LocalToolAction action, bool usesH264Encoder, string videoEncoder)
+        {
+            string baseVerb = GetActionVerb(action);
+            if (!usesH264Encoder)
+            {
+                return baseVerb;
+            }
+
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0} ({1})",
+                baseVerb,
+                FormatEncoderDisplayName(videoEncoder));
+        }
+
+        private static string FormatEncoderDisplayName(string videoEncoder)
+        {
+            if (string.Equals(videoEncoder, "h264_nvenc", StringComparison.OrdinalIgnoreCase))
+            {
+                return "NVENC GPU";
+            }
+
+            if (string.Equals(videoEncoder, "h264_amf", StringComparison.OrdinalIgnoreCase))
+            {
+                return "AMF GPU";
+            }
+
+            if (string.Equals(videoEncoder, "h264_qsv", StringComparison.OrdinalIgnoreCase))
+            {
+                return "QSV GPU";
+            }
+
+            if (string.IsNullOrWhiteSpace(videoEncoder) ||
+                string.Equals(videoEncoder, "libx264", StringComparison.OrdinalIgnoreCase))
+            {
+                return "libx264";
+            }
+
+            return videoEncoder.Trim();
         }
 
         private string ResolveFfprobePath(EngineStatus status)

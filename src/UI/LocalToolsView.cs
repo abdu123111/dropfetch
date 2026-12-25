@@ -52,9 +52,11 @@ namespace DropFetch.UI
 
         private Label _lblTargetMb;
         private ModernStepper _stepperTargetMb;
-        private ChipToggle _chipPreset95;
+        private ChipToggle _chipPreset195;
         private ChipToggle _chipPreset48;
         private ChipToggle _chipPreset95Nitro;
+        private Label _lblEncoder;
+        private ChipToggle _chipGpuAccel;
 
         private Label _lblGifFps;
         private ModernStepper _stepperGifFps;
@@ -68,6 +70,7 @@ namespace DropFetch.UI
         private Panel _runDivider;
         private AccentButton _btnRun;
         private AccentButton _btnCancel;
+        private AccentButton _btnOpenFile;
         private AccentButton _btnOpenFolder;
         private AccentButton _btnCopyDiscord;
         private ModernProgressBar _progressBar;
@@ -116,7 +119,7 @@ namespace DropFetch.UI
             _selectedFilePath = string.Empty;
             _selectedFileSize = 0;
             _selectedDurationSeconds = 0.0;
-            _selectedAction = LocalToolAction.Discord10Mb;
+            _selectedAction = LocalToolAction.Discord20Mb;
             _lastOutputPath = string.Empty;
             _userEditedOutputPath = false;
             _suppressOutputChanged = false;
@@ -135,7 +138,7 @@ namespace DropFetch.UI
 
             BuildUi();
             WireEvents();
-            SelectAction(LocalToolAction.Discord10Mb);
+            SelectAction(LocalToolAction.Discord20Mb);
             UpdateFileInfoDisplay();
             UpdateActionButtonsState();
             LayoutContent();
@@ -277,10 +280,10 @@ namespace DropFetch.UI
 
             // 3x2 Bento Grid of Tool Cards directly on obsidian canvas
             AddActionTile(
-                LocalToolAction.Discord10Mb,
-                "Discord 10MB",
+                LocalToolAction.Discord20Mb,
+                "Discord 20MB",
                 "MP4",
-                "Smart bitrate fit under Discord upload cap",
+                "Smart bitrate fit under Discord 20MB cap",
                 Color.FromArgb(0x81, 0x8C, 0xF8));
 
             AddActionTile(
@@ -337,7 +340,7 @@ namespace DropFetch.UI
             _txtTrimEnd.InputFont = Theme.FontMono;
             _txtTrimEnd.CornerRadius = 8;
 
-            // Discord target MB stepper + quick ChipToggle presets
+            // Discord target MB stepper + quick ChipToggle presets + GPU acceleration toggle
             _lblTargetMb = CreateCardLabel("Target Size");
             _stepperTargetMb = new ModernStepper();
             _stepperTargetMb.Minimum = 1.0m;
@@ -345,12 +348,21 @@ namespace DropFetch.UI
             _stepperTargetMb.Increment = 0.5m;
             _stepperTargetMb.DecimalPlaces = 1;
             _stepperTargetMb.Suffix = " MB";
-            _stepperTargetMb.Value = 9.5m;
-            _stepperTargetMb.Size = new Size(124, 34);
+            _stepperTargetMb.Value = 19.5m;
+            _stepperTargetMb.Size = new Size(134, 34);
 
-            _chipPreset95 = CreatePresetChip("9.5 MB", true);
+            _chipPreset195 = CreatePresetChip("19.5 MB", true);
             _chipPreset48 = CreatePresetChip("48 MB", false);
             _chipPreset95Nitro = CreatePresetChip("95 MB", false);
+
+            _lblEncoder = CreateCardLabel("Encoder");
+            _chipGpuAccel = new ChipToggle();
+            _chipGpuAccel.LabelText = "GPU Accel";
+            _chipGpuAccel.ActiveAccent = Theme.Success;
+            _chipGpuAccel.ShowCheckDot = true;
+            _chipGpuAccel.Checked = true;
+            _chipGpuAccel.Size = new Size(104, 28);
+            _toolTip.SetToolTip(_chipGpuAccel, "Use hardware H.264 GPU encoding (NVENC / AMF / QSV) when available, with automatic CPU fallback");
 
             // GIF FPS & Width steppers
             _lblGifFps = CreateCardLabel("GIF FPS");
@@ -421,6 +433,19 @@ namespace DropFetch.UI
             _btnCancel.Size = new Size(92, 36);
             _btnCancel.Enabled = false;
 
+            _btnOpenFile = new AccentButton();
+            _btnOpenFile.Text = "Open File";
+            _btnOpenFile.IconKey = "play";
+            _btnOpenFile.BaseColor = Theme.BorderStrong;
+            _btnOpenFile.HoverColor = Theme.BorderFocus;
+            _btnOpenFile.ForeColor = Theme.TextPrimary;
+            _btnOpenFile.CornerRadius = 7;
+            _btnOpenFile.IsOutline = true;
+            _btnOpenFile.Font = Theme.FontSmall;
+            _btnOpenFile.Size = new Size(104, 32);
+            _btnOpenFile.Visible = false;
+            _toolTip.SetToolTip(_btnOpenFile, "Open output file in default media player");
+
             _btnOpenFolder = new AccentButton();
             _btnOpenFolder.Text = "Open Folder";
             _btnOpenFolder.IconKey = "folder";
@@ -477,9 +502,11 @@ namespace DropFetch.UI
             _paramsRunCard.Controls.Add(_txtTrimEnd);
             _paramsRunCard.Controls.Add(_lblTargetMb);
             _paramsRunCard.Controls.Add(_stepperTargetMb);
-            _paramsRunCard.Controls.Add(_chipPreset95);
+            _paramsRunCard.Controls.Add(_chipPreset195);
             _paramsRunCard.Controls.Add(_chipPreset48);
             _paramsRunCard.Controls.Add(_chipPreset95Nitro);
+            _paramsRunCard.Controls.Add(_lblEncoder);
+            _paramsRunCard.Controls.Add(_chipGpuAccel);
             _paramsRunCard.Controls.Add(_lblGifFps);
             _paramsRunCard.Controls.Add(_stepperGifFps);
             _paramsRunCard.Controls.Add(_lblGifWidth);
@@ -490,6 +517,7 @@ namespace DropFetch.UI
             _paramsRunCard.Controls.Add(_runDivider);
             _paramsRunCard.Controls.Add(_btnRun);
             _paramsRunCard.Controls.Add(_btnCancel);
+            _paramsRunCard.Controls.Add(_btnOpenFile);
             _paramsRunCard.Controls.Add(_btnOpenFolder);
             _paramsRunCard.Controls.Add(_btnCopyDiscord);
             _paramsRunCard.Controls.Add(_progressBar);
@@ -551,7 +579,7 @@ namespace DropFetch.UI
             chip.ActiveAccent = Theme.Accent;
             chip.ShowCheckDot = true;
             chip.Checked = isChecked;
-            chip.Size = new Size(88, 28);
+            chip.Size = new Size(92, 28);
             return chip;
         }
 
@@ -631,9 +659,9 @@ namespace DropFetch.UI
                 }
             };
 
-            _chipPreset95.CheckedChanged += delegate(object sender, EventArgs e)
+            _chipPreset195.CheckedChanged += delegate(object sender, EventArgs e)
             {
-                ApplyDiscordPresetChip(_chipPreset95, 9.5m);
+                ApplyDiscordPresetChip(_chipPreset195, 19.5m);
             };
 
             _chipPreset48.CheckedChanged += delegate(object sender, EventArgs e)
@@ -676,6 +704,11 @@ namespace DropFetch.UI
                 CancelProcessing();
             };
 
+            _btnOpenFile.Click += delegate(object sender, EventArgs e)
+            {
+                OpenOutputFile();
+            };
+
             _btnOpenFolder.Click += delegate(object sender, EventArgs e)
             {
                 OpenOutputFolder();
@@ -706,7 +739,7 @@ namespace DropFetch.UI
             try
             {
                 _stepperTargetMb.Value = targetMb;
-                _chipPreset95.Checked = (chosen == _chipPreset95);
+                _chipPreset195.Checked = (chosen == _chipPreset195);
                 _chipPreset48.Checked = (chosen == _chipPreset48);
                 _chipPreset95Nitro.Checked = (chosen == _chipPreset95Nitro);
             }
@@ -722,7 +755,7 @@ namespace DropFetch.UI
             try
             {
                 double val = (double)_stepperTargetMb.Value;
-                _chipPreset95.Checked = Math.Abs(val - 9.5) < 0.05;
+                _chipPreset195.Checked = Math.Abs(val - 19.5) < 0.05;
                 _chipPreset48.Checked = Math.Abs(val - 48.0) < 0.05;
                 _chipPreset95Nitro.Checked = Math.Abs(val - 95.0) < 0.05;
             }
@@ -938,6 +971,7 @@ namespace DropFetch.UI
             _progressBar.FillColor = Theme.Accent;
             _lblStatus.ForeColor = Theme.TextSecondary;
             _lblStatus.Text = "Drop a video or audio clip to begin.";
+            _toolTip.SetToolTip(_lblStatus, string.Empty);
             _lblProgressMeta.ForeColor = Theme.TextMuted;
             _lblProgressMeta.Text = "Ready";
 
@@ -953,14 +987,18 @@ namespace DropFetch.UI
                 _actionTiles[i].IsSelected = (_actionTiles[i].ToolAction == action);
             }
 
-            bool isDiscord = (action == LocalToolAction.Discord10Mb);
+            bool isDiscord = (action == LocalToolAction.Discord20Mb);
             bool isGif = (action == LocalToolAction.MakeGif);
+            bool supportsGpu = (action == LocalToolAction.Discord20Mb || action == LocalToolAction.ConvertMp4);
 
             _lblTargetMb.Visible = isDiscord;
             _stepperTargetMb.Visible = isDiscord;
-            _chipPreset95.Visible = isDiscord;
+            _chipPreset195.Visible = isDiscord;
             _chipPreset48.Visible = isDiscord;
             _chipPreset95Nitro.Visible = isDiscord;
+
+            _lblEncoder.Visible = supportsGpu;
+            _chipGpuAccel.Visible = supportsGpu;
 
             _lblGifFps.Visible = isGif;
             _stepperGifFps.Visible = isGif;
@@ -1076,6 +1114,22 @@ namespace DropFetch.UI
                 SetOutputPathText(outputPath, false);
             }
 
+            long inputBytesSnapshot = _selectedFileSize;
+            if (inputBytesSnapshot <= 0)
+            {
+                try
+                {
+                    FileInfo inputInfo = new FileInfo(_selectedFilePath);
+                    if (inputInfo.Exists)
+                    {
+                        inputBytesSnapshot = inputInfo.Length;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
             LocalToolRequest req = new LocalToolRequest();
             req.InputFilePath = _selectedFilePath;
             req.OutputFilePath = outputPath;
@@ -1083,6 +1137,7 @@ namespace DropFetch.UI
             req.TrimStart = trimStart;
             req.TrimEnd = trimEnd;
             req.TargetMaxMegabytes = (double)_stepperTargetMb.Value;
+            req.PreferHardwareEncoding = _chipGpuAccel.Checked;
             req.GifFps = (int)_stepperGifFps.Value;
             req.GifWidth = (int)_stepperGifWidth.Value;
 
@@ -1092,6 +1147,7 @@ namespace DropFetch.UI
             _progressBar.Value = 0.0;
             _lblStatus.ForeColor = Theme.TextSecondary;
             _lblStatus.Text = "Starting FFmpeg...";
+            _toolTip.SetToolTip(_lblStatus, string.Empty);
             _lblProgressMeta.ForeColor = Theme.TextSecondary;
             _lblProgressMeta.Text = "0%";
             UpdateActionButtonsState();
@@ -1145,15 +1201,12 @@ namespace DropFetch.UI
                             {
                             }
 
-                            string sizeStr = outBytes > 0 ? PlatformDetector.FormatBytes(outBytes) : "saved";
                             string fileName = Path.GetFileName(resultPath);
+                            string completionSummary = BuildCompletionSummary(fileName, inputBytesSnapshot, outBytes);
 
                             _lblStatus.ForeColor = Theme.Success;
-                            _lblStatus.Text = string.Format(
-                                CultureInfo.InvariantCulture,
-                                "Saved {0} ({1})",
-                                fileName,
-                                sizeStr);
+                            _lblStatus.Text = completionSummary;
+                            _toolTip.SetToolTip(_lblStatus, completionSummary);
 
                             _lblProgressMeta.ForeColor = Theme.Success;
                             _lblProgressMeta.Text = "100%";
@@ -1161,7 +1214,7 @@ namespace DropFetch.UI
                             UpdateActionButtonsState();
                             LayoutContent();
 
-                            RaiseStatusNotification("Local tool finished: " + fileName + " (" + sizeStr + ")");
+                            RaiseStatusNotification(completionSummary);
                         }
                         else
                         {
@@ -1197,6 +1250,26 @@ namespace DropFetch.UI
             _lblProgressMeta.Text = "Stopping";
             _btnCancel.Enabled = false;
             _mediaService.Cancel();
+        }
+
+        private void OpenOutputFile()
+        {
+            if (string.IsNullOrEmpty(_lastOutputPath) || !File.Exists(_lastOutputPath))
+            {
+                RaiseStatusNotification("Output file is no longer available.");
+                return;
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(_lastOutputPath);
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                RaiseStatusNotification("Could not open file: " + ex.Message);
+            }
         }
 
         private void OpenOutputFolder()
@@ -1330,13 +1403,15 @@ namespace DropFetch.UI
             _txtTrimEnd.Enabled = !_isRunning;
             _txtOutputPath.Enabled = !_isRunning;
             _stepperTargetMb.Enabled = !_isRunning;
-            _chipPreset95.Enabled = !_isRunning;
+            _chipPreset195.Enabled = !_isRunning;
             _chipPreset48.Enabled = !_isRunning;
             _chipPreset95Nitro.Enabled = !_isRunning;
+            _chipGpuAccel.Enabled = !_isRunning;
             _stepperGifFps.Enabled = !_isRunning;
             _stepperGifWidth.Enabled = !_isRunning;
 
             bool showCompletion = _hasCompletedOutput && !_isRunning && !string.IsNullOrEmpty(_lastOutputPath);
+            _btnOpenFile.Visible = showCompletion;
             _btnOpenFolder.Visible = showCompletion;
             _btnCopyDiscord.Visible = showCompletion;
 
@@ -1478,28 +1553,32 @@ namespace DropFetch.UI
             int optY = 14;
             int inputH = 34;
 
-            if (_selectedAction == LocalToolAction.Discord10Mb)
+            if (_selectedAction == LocalToolAction.Discord20Mb)
             {
-                int presetsW = _stepperTargetMb.Width + 10 + _chipPreset95.Width + 6 + _chipPreset48.Width + 6 + _chipPreset95Nitro.Width;
-                if (innerW >= presetsW + 276)
+                int presetsW = _stepperTargetMb.Width + 10 + _chipPreset195.Width + 6 + _chipPreset48.Width + 6 + _chipPreset95Nitro.Width;
+                int discordGroupW = presetsW + 14 + _chipGpuAccel.Width;
+                if (innerW >= discordGroupW + 250)
                 {
-                    int trimAreaW = innerW - presetsW - 16;
+                    int trimAreaW = innerW - discordGroupW - 16;
                     int trimColW = (trimAreaW - 10) / 2;
+                    int targetX = cardPadX + trimAreaW + 16;
+                    int gpuX = targetX + presetsW + 14;
 
                     _lblTrimStart.Location = new Point(cardPadX, optY);
                     _lblTrimEnd.Location = new Point(cardPadX + trimColW + 10, optY);
-                    int targetX = cardPadX + trimAreaW + 16;
                     _lblTargetMb.Location = new Point(targetX, optY);
+                    _lblEncoder.Location = new Point(gpuX, optY);
                     optY += 19;
 
                     _txtTrimStart.SetBounds(cardPadX, optY, trimColW, inputH);
                     _txtTrimEnd.SetBounds(cardPadX + trimColW + 10, optY, trimAreaW - trimColW - 10, inputH);
 
                     _stepperTargetMb.SetBounds(targetX, optY, _stepperTargetMb.Width, inputH);
-                    int chipY = optY + ((inputH - _chipPreset95.Height) / 2);
-                    _chipPreset95.Location = new Point(_stepperTargetMb.Right + 10, chipY);
-                    _chipPreset48.Location = new Point(_chipPreset95.Right + 6, chipY);
+                    int chipY = optY + ((inputH - _chipPreset195.Height) / 2);
+                    _chipPreset195.Location = new Point(_stepperTargetMb.Right + 10, chipY);
+                    _chipPreset48.Location = new Point(_chipPreset195.Right + 6, chipY);
                     _chipPreset95Nitro.Location = new Point(_chipPreset48.Right + 6, chipY);
+                    _chipGpuAccel.Location = new Point(gpuX, chipY);
                     optY += inputH + 12;
                 }
                 else
@@ -1513,16 +1592,52 @@ namespace DropFetch.UI
                     _txtTrimEnd.SetBounds(cardPadX + halfW + 12, optY, innerW - halfW - 12, inputH);
                     optY += inputH + 10;
 
-                    _lblTargetMb.Location = new Point(cardPadX, optY);
+                    int targetLabelY = optY;
+                    _lblTargetMb.Location = new Point(cardPadX, targetLabelY);
+                    if (innerW >= discordGroupW)
+                    {
+                        _lblEncoder.Location = new Point(cardPadX + presetsW + 14, targetLabelY);
+                    }
                     optY += 19;
 
                     _stepperTargetMb.SetBounds(cardPadX, optY, _stepperTargetMb.Width, inputH);
-                    int chipY = optY + ((inputH - _chipPreset95.Height) / 2);
-                    _chipPreset95.Location = new Point(_stepperTargetMb.Right + 10, chipY);
-                    _chipPreset48.Location = new Point(_chipPreset95.Right + 6, chipY);
+                    int chipY = optY + ((inputH - _chipPreset195.Height) / 2);
+                    _chipPreset195.Location = new Point(_stepperTargetMb.Right + 10, chipY);
+                    _chipPreset48.Location = new Point(_chipPreset195.Right + 6, chipY);
                     _chipPreset95Nitro.Location = new Point(_chipPreset48.Right + 6, chipY);
-                    optY += inputH + 12;
+
+                    if (innerW >= discordGroupW)
+                    {
+                        _chipGpuAccel.Location = new Point(_chipPreset95Nitro.Right + 14, chipY);
+                        optY += inputH + 12;
+                    }
+                    else
+                    {
+                        optY += inputH + 10;
+                        _lblEncoder.Location = new Point(cardPadX, optY);
+                        optY += 19;
+                        _chipGpuAccel.Location = new Point(cardPadX, optY);
+                        optY += _chipGpuAccel.Height + 12;
+                    }
                 }
+            }
+            else if (_selectedAction == LocalToolAction.ConvertMp4)
+            {
+                int gpuW = _chipGpuAccel.Width;
+                int trimAreaW = innerW - gpuW - 16;
+                int trimColW = (trimAreaW - 10) / 2;
+                int gpuX = cardPadX + trimAreaW + 16;
+
+                _lblTrimStart.Location = new Point(cardPadX, optY);
+                _lblTrimEnd.Location = new Point(cardPadX + trimColW + 10, optY);
+                _lblEncoder.Location = new Point(gpuX, optY);
+                optY += 19;
+
+                _txtTrimStart.SetBounds(cardPadX, optY, trimColW, inputH);
+                _txtTrimEnd.SetBounds(cardPadX + trimColW + 10, optY, trimAreaW - trimColW - 10, inputH);
+                int chipY = optY + ((inputH - _chipGpuAccel.Height) / 2);
+                _chipGpuAccel.Location = new Point(gpuX, chipY);
+                optY += inputH + 12;
             }
             else if (_selectedAction == LocalToolAction.MakeGif)
             {
@@ -1594,11 +1709,13 @@ namespace DropFetch.UI
             _btnRun.Location = new Point(cardPadX, optY);
             _btnCancel.Location = new Point(_btnRun.Right + 8, optY);
 
-            int neededSingleRowW = _btnRun.Width + 8 + _btnCancel.Width + 16 + _btnOpenFolder.Width + 8 + _btnCopyDiscord.Width;
+            int completionRowW = _btnOpenFile.Width + 8 + _btnOpenFolder.Width + 8 + _btnCopyDiscord.Width;
+            int neededSingleRowW = _btnRun.Width + 8 + _btnCancel.Width + 16 + completionRowW;
             if (_btnOpenFolder.Visible && innerW < neededSingleRowW)
             {
                 optY += _btnRun.Height + 8;
-                _btnOpenFolder.Location = new Point(cardPadX, optY);
+                _btnOpenFile.Location = new Point(cardPadX, optY);
+                _btnOpenFolder.Location = new Point(_btnOpenFile.Right + 8, optY);
                 _btnCopyDiscord.Location = new Point(_btnOpenFolder.Right + 8, optY);
                 optY += _btnCopyDiscord.Height + 12;
             }
@@ -1607,6 +1724,7 @@ namespace DropFetch.UI
                 int completionY = optY + ((_btnRun.Height - _btnCopyDiscord.Height) / 2);
                 _btnCopyDiscord.Location = new Point(cardPadX + innerW - _btnCopyDiscord.Width, completionY);
                 _btnOpenFolder.Location = new Point(_btnCopyDiscord.Left - _btnOpenFolder.Width - 8, completionY);
+                _btnOpenFile.Location = new Point(_btnOpenFolder.Left - _btnOpenFile.Width - 8, completionY);
                 optY += _btnRun.Height + 12;
             }
 
@@ -1686,12 +1804,63 @@ namespace DropFetch.UI
             }
         }
 
+        private static string BuildCompletionSummary(string fileName, long inputBytes, long outBytes)
+        {
+            if (inputBytes > 0 && outBytes > 0)
+            {
+                string beforeStr = PlatformDetector.FormatBytes(inputBytes);
+                string afterStr = PlatformDetector.FormatBytes(outBytes);
+
+                if (outBytes < inputBytes)
+                {
+                    double savedPct = ((double)(inputBytes - outBytes) / (double)inputBytes) * 100.0;
+                    return string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Done: {0} -> {1} ({2:0.#}% saved) - {3}",
+                        beforeStr,
+                        afterStr,
+                        savedPct,
+                        fileName);
+                }
+
+                if (outBytes == inputBytes)
+                {
+                    return string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Done: {0} -> {1} (0% saved) - {2}",
+                        beforeStr,
+                        afterStr,
+                        fileName);
+                }
+
+                double growthPct = ((double)(outBytes - inputBytes) / (double)inputBytes) * 100.0;
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Done: {0} -> {1} (+{2:0.#}%) - {3}",
+                    beforeStr,
+                    afterStr,
+                    growthPct,
+                    fileName);
+            }
+
+            if (outBytes > 0)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Saved {0} ({1})",
+                    fileName,
+                    PlatformDetector.FormatBytes(outBytes));
+            }
+
+            return string.Format(CultureInfo.InvariantCulture, "Saved {0}", fileName);
+        }
+
         private static string GetToolShortName(LocalToolAction action)
         {
             switch (action)
             {
-                case LocalToolAction.Discord10Mb:
-                    return "Discord 10MB";
+                case LocalToolAction.Discord20Mb:
+                    return "Discord 20MB";
                 case LocalToolAction.LosslessTrim:
                     return "Lossless Trim";
                 case LocalToolAction.ExtractMp3:

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -35,11 +36,15 @@ namespace DropFetch.Services
         private const string YtDlpDownloadUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
         private const string FfmpegPrimaryUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
         private const string FfmpegFallbackUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
-        private const string UserAgentHeader = "DropFetch/1.0 (Windows NT)";
+        private const string UserAgentHeader = "DropFetch/1.1 (Windows NT)";
         private const int VersionProbeTimeoutMs = 4000;
+        private const int HardwareProbeTimeoutMs = 3000;
+        private const int HardwareProbeMaxOutputChars = 262144;
 
         private readonly string _binDirectory;
         private readonly object _installLock;
+        private readonly object _encoderCacheLock;
+        private readonly Dictionary<string, string> _hwEncoderCache;
         private bool _isInstalling;
         private volatile bool _cancelRequested;
         private WebClient _activeWebClient;
@@ -57,6 +62,8 @@ namespace DropFetch.Services
         public EngineManager(string customBinDir)
         {
             _installLock = new object();
+            _encoderCacheLock = new object();
+            _hwEncoderCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             _isInstalling = false;
             _cancelRequested = false;
             _activeWebClient = null;
@@ -125,6 +132,52 @@ namespace DropFetch.Services
             return "";
         }
 
+        public string DetectHardwareH264Encoder(EngineStatus status)
+        {
+            EngineStatus effective = status;
+            if (effective == null)
+            {
+                effective = Inspect();
+            }
+
+            if (effective == null || string.IsNullOrEmpty(effective.FfmpegPath))
+            {
+                return "";
+            }
+
+            string ffmpegPath = effective.FfmpegPath;
+            try
+            {
+                ffmpegPath = Path.GetFullPath(ffmpegPath);
+            }
+            catch
+            {
+            }
+
+            if (!File.Exists(ffmpegPath))
+            {
+                return "";
+            }
+
+            lock (_encoderCacheLock)
+            {
+                string cached;
+                if (_hwEncoderCache.TryGetValue(ffmpegPath, out cached))
+                {
+                    return cached ?? "";
+                }
+            }
+
+            string detected = ProbeHardwareH264Encoder(ffmpegPath);
+
+            lock (_encoderCacheLock)
+            {
+                _hwEncoderCache[ffmpegPath] = detected;
+            }
+
+            return detected;
+        }
+
         public void InstallOrUpdateYtDlpAsync(
             Action<EngineProgressEventArgs> onProgress,
             Action<bool, string> onCompleted)
@@ -156,6 +209,24 @@ namespace DropFetch.Services
             Thread worker = new Thread(delegate()
             {
                 RunInstallFfmpeg(onProgress, onCompleted);
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        public void InstallAllEnginesAsync(
+            Action<EngineProgressEventArgs> onProgress,
+            Action<bool, string> onCompleted)
+        {
+            if (!TryBeginInstall())
+            {
+                SafeInvokeCompleted(onCompleted, false, "Another engine installation is already in progress.");
+                return;
+            }
+
+            Thread worker = new Thread(delegate()
+            {
+                RunInstallAllEngines(onProgress, onCompleted);
             });
             worker.IsBackground = true;
             worker.Start();
@@ -210,9 +281,181 @@ namespace DropFetch.Services
             Action<EngineProgressEventArgs> onProgress,
             Action<bool, string> onCompleted)
         {
-            string tempPath = null;
             bool ok = false;
             string resultMessage = "";
+
+            try
+            {
+                ok = ExecuteInstallYtDlpCore(onProgress, out resultMessage);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                resultMessage = string.Format("yt-dlp installation failed: {0}", UnwrapExceptionMessage(ex));
+            }
+            finally
+            {
+                EndInstall();
+            }
+
+            SafeInvokeCompleted(onCompleted, ok, resultMessage);
+        }
+
+        private void RunInstallFfmpeg(
+            Action<EngineProgressEventArgs> onProgress,
+            Action<bool, string> onCompleted)
+        {
+            bool ok = false;
+            string resultMessage = "";
+
+            try
+            {
+                ok = ExecuteInstallFfmpegCore(onProgress, out resultMessage);
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                resultMessage = string.Format("FFmpeg installation failed: {0}", UnwrapExceptionMessage(ex));
+            }
+            finally
+            {
+                EndInstall();
+            }
+
+            SafeInvokeCompleted(onCompleted, ok, resultMessage);
+        }
+
+        private void RunInstallAllEngines(
+            Action<EngineProgressEventArgs> onProgress,
+            Action<bool, string> onCompleted)
+        {
+            bool ok = false;
+            string resultMessage = "";
+
+            try
+            {
+                SafeInvokeProgress(onProgress, "engines", 0.0, "Checking installed engines...");
+
+                if (_cancelRequested)
+                {
+                    ok = false;
+                    resultMessage = "Engine installation cancelled.";
+                }
+                else
+                {
+                    EngineStatus status = Inspect();
+                    bool needYtDlp = status == null || !status.HasYtDlp;
+                    bool needFfmpeg = status == null || !status.HasFfmpeg;
+
+                    if (needYtDlp && needFfmpeg)
+                    {
+                        string ytMessage;
+                        bool ytOk = ExecuteInstallYtDlpCore(
+                            CreateScaledProgressCallback(onProgress, 0.0, 40.0),
+                            out ytMessage);
+
+                        if (!ytOk)
+                        {
+                            ok = false;
+                            resultMessage = ytMessage;
+                        }
+                        else if (_cancelRequested)
+                        {
+                            ok = false;
+                            resultMessage = "Engine installation cancelled.";
+                        }
+                        else
+                        {
+                            string ffMessage;
+                            bool ffOk = ExecuteInstallFfmpegCore(
+                                CreateScaledProgressCallback(onProgress, 40.0, 100.0),
+                                out ffMessage);
+
+                            if (!ffOk)
+                            {
+                                ok = false;
+                                resultMessage = ffMessage;
+                            }
+                            else
+                            {
+                                SafeInvokeProgress(onProgress, "engines", 100.0, "All media engines installed and ready.");
+                                ok = true;
+                                resultMessage = "yt-dlp and FFmpeg installed successfully.";
+                            }
+                        }
+                    }
+                    else if (needYtDlp)
+                    {
+                        ok = ExecuteInstallYtDlpCore(onProgress, out resultMessage);
+                    }
+                    else if (needFfmpeg)
+                    {
+                        ok = ExecuteInstallFfmpegCore(onProgress, out resultMessage);
+                    }
+                    else
+                    {
+                        string updateMessage;
+                        bool updateOk = ExecuteInstallYtDlpCore(onProgress, out updateMessage);
+                        ok = updateOk;
+                        if (updateOk)
+                        {
+                            resultMessage = string.IsNullOrEmpty(updateMessage)
+                                ? "All engines are ready and yt-dlp is up to date."
+                                : updateMessage;
+                        }
+                        else
+                        {
+                            resultMessage = updateMessage;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                resultMessage = string.Format("Engine installation failed: {0}", UnwrapExceptionMessage(ex));
+            }
+            finally
+            {
+                EndInstall();
+            }
+
+            SafeInvokeCompleted(onCompleted, ok, resultMessage);
+        }
+
+        private static Action<EngineProgressEventArgs> CreateScaledProgressCallback(
+            Action<EngineProgressEventArgs> target,
+            double rangeStart,
+            double rangeEnd)
+        {
+            if (target == null)
+            {
+                return null;
+            }
+
+            return delegate(EngineProgressEventArgs args)
+            {
+                if (args == null)
+                {
+                    return;
+                }
+
+                double raw = args.Percent;
+                if (raw < 0.0) raw = 0.0;
+                if (raw > 100.0) raw = 100.0;
+
+                double scaled = rangeStart + (raw / 100.0) * (rangeEnd - rangeStart);
+                SafeInvokeProgress(target, args.Component, scaled, args.Message);
+            };
+        }
+
+        private bool ExecuteInstallYtDlpCore(
+            Action<EngineProgressEventArgs> onProgress,
+            out string resultMessage)
+        {
+            string tempPath = null;
+            bool ok = false;
+            resultMessage = "";
 
             try
             {
@@ -280,21 +523,20 @@ namespace DropFetch.Services
             finally
             {
                 TryDeleteFile(tempPath);
-                EndInstall();
             }
 
-            SafeInvokeCompleted(onCompleted, ok, resultMessage);
+            return ok;
         }
 
-        private void RunInstallFfmpeg(
+        private bool ExecuteInstallFfmpegCore(
             Action<EngineProgressEventArgs> onProgress,
-            Action<bool, string> onCompleted)
+            out string resultMessage)
         {
             string tempZipPath = null;
             string tempFfmpegPath = null;
             string tempFfprobePath = null;
             bool ok = false;
-            string resultMessage = "";
+            resultMessage = "";
 
             try
             {
@@ -390,6 +632,7 @@ namespace DropFetch.Services
                         string targetFfmpeg = Path.Combine(_binDirectory, "ffmpeg.exe");
                         ReplaceFileCleanly(tempFfmpegPath, targetFfmpeg, "ffmpeg.exe");
                         tempFfmpegPath = null;
+                        ClearHardwareEncoderCache();
 
                         if (extractedFfprobe && IsValidWindowsExecutable(tempFfprobePath))
                         {
@@ -423,10 +666,17 @@ namespace DropFetch.Services
                 TryDeleteFile(tempZipPath);
                 TryDeleteFile(tempFfmpegPath);
                 TryDeleteFile(tempFfprobePath);
-                EndInstall();
             }
 
-            SafeInvokeCompleted(onCompleted, ok, resultMessage);
+            return ok;
+        }
+
+        private void ClearHardwareEncoderCache()
+        {
+            lock (_encoderCacheLock)
+            {
+                _hwEncoderCache.Clear();
+            }
         }
 
         private bool DownloadFileWithProgress(
@@ -828,13 +1078,110 @@ namespace DropFetch.Services
             return firstLine;
         }
 
+        private static string ProbeHardwareH264Encoder(string ffmpegPath)
+        {
+            string output = RunQuickProbe(
+                ffmpegPath,
+                "-hide_banner -encoders",
+                HardwareProbeTimeoutMs,
+                HardwareProbeMaxOutputChars);
+
+            if (string.IsNullOrWhiteSpace(output))
+            {
+                return "";
+            }
+
+            bool hasNvenc = false;
+            bool hasAmf = false;
+            bool hasQsv = false;
+
+            using (StringReader reader = new StringReader(output))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (LineMatchesEncoder(line, "h264_nvenc"))
+                    {
+                        hasNvenc = true;
+                    }
+                    else if (LineMatchesEncoder(line, "h264_amf"))
+                    {
+                        hasAmf = true;
+                    }
+                    else if (LineMatchesEncoder(line, "h264_qsv"))
+                    {
+                        hasQsv = true;
+                    }
+                }
+            }
+
+            if (hasNvenc)
+            {
+                return "h264_nvenc";
+            }
+            if (hasAmf)
+            {
+                return "h264_amf";
+            }
+            if (hasQsv)
+            {
+                return "h264_qsv";
+            }
+
+            return "";
+        }
+
+        private static bool LineMatchesEncoder(string line, string encoderName)
+        {
+            if (string.IsNullOrWhiteSpace(line) || string.IsNullOrEmpty(encoderName))
+            {
+                return false;
+            }
+
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                return false;
+            }
+
+            string[] tokens = trimmed.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 0)
+            {
+                return false;
+            }
+
+            if (tokens.Length == 1)
+            {
+                return string.Equals(tokens[0], encoderName, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (string.Equals(tokens[0], encoderName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (tokens[0].Length > 0 && (tokens[0][0] == 'V' || tokens[0][0] == 'v') &&
+                string.Equals(tokens[1], encoderName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         private static string RunQuickVersionProbe(string exePath, string arguments, int timeoutMs)
+        {
+            return RunQuickProbe(exePath, arguments, timeoutMs, 4096);
+        }
+
+        private static string RunQuickProbe(string exePath, string arguments, int timeoutMs, int maxOutputChars)
         {
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
             {
                 return "";
             }
 
+            int cap = maxOutputChars > 0 ? maxOutputChars : 4096;
             Process process = null;
             try
             {
@@ -857,7 +1204,7 @@ namespace DropFetch.Services
                     {
                         lock (sync)
                         {
-                            if (stdout.Length < 4096)
+                            if (stdout.Length < cap)
                             {
                                 stdout.AppendLine(e.Data);
                             }

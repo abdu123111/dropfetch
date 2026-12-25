@@ -986,8 +986,8 @@ namespace DropFetch.UI
                     return "WAV PCM";
                 case DownloadMode.AudioM4a:
                     return "M4A Audio";
-                case DownloadMode.Discord10Mb:
-                    return "Discord 10MB";
+                case DownloadMode.Discord20Mb:
+                    return "Discord 20MB";
                 case DownloadMode.Gif:
                     return "GIF Clip";
                 default:

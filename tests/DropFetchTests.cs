@@ -35,15 +35,15 @@ namespace DropFetch.Tests
             RunTest("1c. PlatformDetector - timestamps, byte formatting & multiline URLs", TestPlatformDetectorTimestampsAndExtract);
 
             RunTest("2. YtDlpArgBuilder - MP4 quality cap & MP3 320k", TestYtDlpArgBuilderFormatsAndAudio);
-            RunTest("2b. YtDlpArgBuilder - Discord 10MB bitrate & FFmpeg args", TestYtDlpArgBuilderDiscord10Mb);
+            RunTest("2b. YtDlpArgBuilder - Discord 20MB selector, adaptive 1080p/720p/480p & NVENC args", TestYtDlpArgBuilderDiscord20Mb);
             RunTest("2c. YtDlpArgBuilder - trim, SponsorBlock, cookies, speed limit & quoting", TestYtDlpArgBuilderOptionsAndQuoting);
 
             RunTest("3. JsonHelper - nested objects, arrays, escapes, unicode & roundtrip", TestJsonHelperValid);
             RunTest("3b. JsonHelper - malformed JSON throws FormatException", TestJsonHelperMalformed);
 
-            RunTest("4. PresetCatalog - presets present, fallback & ApplyPreset", TestPresetCatalog);
+            RunTest("4. PresetCatalog - v1.1.0 presets, legacy discord-10mb fallback & ApplyPreset", TestPresetCatalog);
 
-            RunTest("5. SettingsStore - settings roundtrip, history CRUD & platform auto-sort", TestSettingsStore);
+            RunTest("5. SettingsStore - v1.1.0 settings roundtrip, legacy Discord10Mb migration & CRUD", TestSettingsStore);
 
             RunTest("6. OutputParser - yt-dlp progress, destination, merger, ffmpeg & errors", TestOutputParser);
 
@@ -51,7 +51,9 @@ namespace DropFetch.Tests
 
             RunTest("8. LocalMediaService.SuggestOutputPath & EngineManager.Inspect", TestLocalMediaAndEngineInspect);
 
-            RunTest("9. Headless UI Smoke Test - MainForm(false) & SettingsView on STA", TestHeadlessUiSmoke);
+            RunTest("8b. v1.1.0 Metadata, Models & DownloadQueueManager Pause/Resume", TestV11ModelsAndQueuePauseResume);
+
+            RunTest("9. Headless UI Smoke Test - MainForm(false), SettingsView & HistoryView on STA", TestHeadlessUiSmoke);
 
             RunTest("10. UI v2 Custom Controls, Vector Glyphs & Frameless MainForm", TestCustomControlsV2);
 
@@ -230,28 +232,111 @@ namespace DropFetch.Tests
             AssertTrue(mp3Joined.Contains("320") || mp3Joined.Contains("--audio-quality"), "MP3 args configure 320k/audio quality");
         }
 
-        private static void TestYtDlpArgBuilderDiscord10Mb()
+        private static void TestYtDlpArgBuilderDiscord20Mb()
         {
-            int bitrate60s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(60.0, 9.5, 96);
-            int bitrate30s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(30.0, 9.5, 96);
-            int bitrate300s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(300.0, 9.5, 96);
+            // Default 20MB (19.5 MB) format selector & custom size targets
+            string fmtDefault = YtDlpArgBuilder.BuildFormatSelector(DownloadMode.Discord20Mb, VideoQuality.Q1080p);
+            AssertContains(fmtDefault, "filesize<19.5M", "Default Discord20Mb format selector uses 19.5M filesize cap");
+            AssertContains(fmtDefault, "filesize_approx<19.5M", "Default Discord20Mb format selector uses 19.5M approx cap");
+            AssertContains(fmtDefault, "height<=1080", "Discord20Mb (>= 15MB) allows 1080p fallback height");
 
-            AssertTrue(bitrate60s >= 400 && bitrate60s <= 1400, "60s @ 9.5MB bitrate reasonable: " + bitrate60s);
+            string fmtExplicit720 = YtDlpArgBuilder.BuildFormatSelector(DownloadMode.Discord20Mb, VideoQuality.Q720p, 19.5);
+            AssertContains(fmtExplicit720, "filesize<19.5M", "Discord20Mb with 720p cap retains 19.5M cap");
+            AssertContains(fmtExplicit720, "height<=720", "Discord20Mb respects explicit 720p quality cap");
+
+            string fmtSmall10Mb = YtDlpArgBuilder.BuildFormatSelector(DownloadMode.Discord20Mb, VideoQuality.Q1080p, 9.5);
+            AssertContains(fmtSmall10Mb, "filesize<9.5M", "Custom 9.5MB Discord target formats 9.5M");
+            AssertContains(fmtSmall10Mb, "height<=720", "Discord target < 15MB caps fallback height at 720p");
+
+            string fmtLarge50Mb = YtDlpArgBuilder.BuildFormatSelector(DownloadMode.Discord20Mb, VideoQuality.Q1080p, 48.0);
+            AssertContains(fmtLarge50Mb, "filesize<48M", "Custom 48MB Discord target formats 48M");
+            AssertContains(fmtLarge50Mb, "height<=1080", "Custom 48MB Discord target allows 1080p");
+
+            DownloadOptions discordOpts = new DownloadOptions();
+            discordOpts.Mode = DownloadMode.Discord20Mb;
+            discordOpts.Quality = VideoQuality.Q1080p;
+            discordOpts.DiscordTargetMb = 48.0;
+            List<string> dlArgs = YtDlpArgBuilder.BuildDownloadArgs(
+                "https://www.youtube.com/watch?v=discordTest",
+                discordOpts,
+                "C:\\Clips",
+                "");
+            AssertContains(YtDlpArgBuilder.JoinArgs(dlArgs), "filesize<48M", "BuildDownloadArgs passes DiscordTargetMb to format selector");
+
+            // Bitrate calculation with 19.5 MB default
+            int bitrate60s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(60.0, 19.5, 128);
+            int bitrate30s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(30.0, 19.5, 128);
+            int bitrate300s = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(300.0, 19.5, 64);
+            int bitrateFallback = YtDlpArgBuilder.ComputeTargetVideoBitrateKbps(60.0, 0.0, 128);
+
+            AssertTrue(bitrate60s >= 1800 && bitrate60s <= 3000, "60s @ 19.5MB bitrate reasonable: " + bitrate60s);
+            AssertEqual(bitrate60s, bitrateFallback, "Invalid targetMaxMb falls back to 19.5MB default");
             AssertTrue(bitrate30s > bitrate60s, "Shorter clip gets higher bitrate");
             AssertTrue(bitrate60s > bitrate300s, "Longer clip gets lower bitrate");
-            AssertTrue(bitrate300s >= 64, "Long clip stays above minimum floor bitrate");
+            AssertTrue(bitrate300s >= 180, "Long clip stays above minimum floor bitrate");
 
-            List<string> ffArgs = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+            // Adaptive scaling ladder: 1080p (>= 1800 kbps) vs 720p (500..1799 kbps) vs 480p (< 500 kbps)
+            List<string> ff1080 = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
                 "C:\\Clips\\raw clip.mkv",
-                "C:\\Clips\\raw clip_discord.mp4",
-                60.0,
-                9.5);
+                "C:\\Clips\\raw clip_discord20mb.mp4",
+                30.0,
+                19.5);
+            string joined1080 = YtDlpArgBuilder.JoinArgs(ff1080);
+            AssertContains(joined1080, "raw clip.mkv", "FFmpeg Discord args include input path");
+            AssertContains(joined1080, "raw clip_discord20mb.mp4", "FFmpeg Discord args include output path");
+            AssertContainsIgnoreCase(joined1080, "libx264", "4-arg FFmpeg Discord overload defaults to libx264");
+            AssertContains(joined1080, "-b:v", "FFmpeg Discord args pass computed video bitrate");
+            AssertContains(joined1080, "min(1080,ih)", "High-bitrate 30s @ 19.5MB keeps 1080p adaptive scale");
 
-            string joined = YtDlpArgBuilder.JoinArgs(ffArgs);
-            AssertContains(joined, "raw clip.mkv", "FFmpeg Discord args include input path");
-            AssertContains(joined, "raw clip_discord.mp4", "FFmpeg Discord args include output path");
-            AssertContainsIgnoreCase(joined, "libx264", "FFmpeg Discord args use H.264 encoder");
-            AssertContains(joined, "-b:v", "FFmpeg Discord args pass computed video bitrate");
+            List<string> ff720 = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+                "C:\\Clips\\med.mkv",
+                "C:\\Clips\\med_discord20mb.mp4",
+                120.0,
+                19.5);
+            AssertContains(YtDlpArgBuilder.JoinArgs(ff720), "min(720,ih)", "Medium-bitrate 120s @ 19.5MB scales to 720p");
+
+            List<string> ff480 = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+                "C:\\Clips\\long.mkv",
+                "C:\\Clips\\long_discord20mb.mp4",
+                400.0,
+                19.5);
+            AssertContains(YtDlpArgBuilder.JoinArgs(ff480), "min(480,ih)", "Low-bitrate 400s @ 19.5MB scales to 480p");
+
+            // Hardware GPU encoder overload (NVENC / AMF / QSV)
+            List<string> nvencArgs = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+                "C:\\Clips\\gpu.mkv",
+                "C:\\Clips\\gpu_discord20mb.mp4",
+                30.0,
+                19.5,
+                "h264_nvenc");
+            string nvencJoined = YtDlpArgBuilder.JoinArgs(nvencArgs);
+            AssertContains(nvencJoined, "h264_nvenc", "NVENC args select h264_nvenc");
+            AssertContains(nvencJoined, "-preset p4", "NVENC args set preset p4");
+            AssertContains(nvencJoined, "-rc vbr", "NVENC args set VBR rate control");
+            AssertContains(nvencJoined, "-maxrate", "NVENC args include maxrate");
+            AssertContains(nvencJoined, "-bufsize", "NVENC args include bufsize");
+            AssertContains(nvencJoined, "+faststart", "NVENC args include +faststart");
+            AssertFalse(nvencJoined.IndexOf("libx264", StringComparison.OrdinalIgnoreCase) >= 0, "NVENC args do not use libx264");
+
+            List<string> amfArgs = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+                "C:\\Clips\\gpu.mkv",
+                "C:\\Clips\\gpu_discord20mb.mp4",
+                30.0,
+                19.5,
+                "h264_amf");
+            string amfJoined = YtDlpArgBuilder.JoinArgs(amfArgs);
+            AssertContains(amfJoined, "h264_amf", "AMF args select h264_amf");
+            AssertContains(amfJoined, "vbr_peak", "AMF args set vbr_peak");
+
+            List<string> qsvArgs = YtDlpArgBuilder.BuildDiscordCompressFfmpegArgs(
+                "C:\\Clips\\gpu.mkv",
+                "C:\\Clips\\gpu_discord20mb.mp4",
+                30.0,
+                19.5,
+                "h264_qsv");
+            string qsvJoined = YtDlpArgBuilder.JoinArgs(qsvArgs);
+            AssertContains(qsvJoined, "h264_qsv", "QSV args select h264_qsv");
+            AssertContains(qsvJoined, "faster", "QSV args set preset faster");
         }
 
         private static void TestYtDlpArgBuilderOptionsAndQuoting()
@@ -408,12 +493,27 @@ namespace DropFetch.Tests
 
                 if (p.Mode == DownloadMode.VideoMp4) hasMp4 = true;
                 if (p.Mode == DownloadMode.AudioMp3) hasMp3 = true;
-                if (p.Mode == DownloadMode.Discord10Mb) hasDiscord = true;
+                if (p.Mode == DownloadMode.Discord20Mb) hasDiscord = true;
             }
 
             AssertTrue(hasMp4, "Catalog includes VideoMp4 preset");
             AssertTrue(hasMp3, "Catalog includes AudioMp3 preset");
-            AssertTrue(hasDiscord, "Catalog includes Discord10Mb preset");
+            AssertTrue(hasDiscord, "Catalog includes Discord20Mb preset");
+
+            PresetDefinition discordPreset = PresetCatalog.GetById("discord-20mb");
+            AssertNotNull(discordPreset, "GetById('discord-20mb') returns preset");
+            AssertEqual("discord-20mb", discordPreset.Id, "Discord preset Id is discord-20mb");
+            AssertEqual("20MB", discordPreset.ShortBadge, "Discord preset ShortBadge is 20MB");
+            AssertEqual(DownloadMode.Discord20Mb, discordPreset.Mode, "Discord preset mode is Discord20Mb");
+            AssertEqual(VideoQuality.Q1080p, discordPreset.Quality, "Discord preset quality is Q1080p");
+
+            PresetDefinition legacyDiscord = PresetCatalog.GetById("discord-10mb");
+            AssertNotNull(legacyDiscord, "Legacy GetById('discord-10mb') maps cleanly");
+            AssertEqual("discord-20mb", legacyDiscord.Id, "Legacy discord-10mb falls back to discord-20mb");
+            AssertEqual(DownloadMode.Discord20Mb, legacyDiscord.Mode, "Legacy discord-10mb mode is Discord20Mb");
+
+            PresetDefinition legacyUpper = PresetCatalog.GetById("DISCORD-10MB");
+            AssertEqual("discord-20mb", legacyUpper.Id, "Legacy discord-10mb mapping is case-insensitive");
 
             PresetDefinition fallback = PresetCatalog.GetById("totally-unknown-preset-id");
             AssertNotNull(fallback, "GetById fallback returns non-null preset");
@@ -444,6 +544,8 @@ namespace DropFetch.Tests
                 AppSettings defaults = store.LoadSettings();
                 AssertNotNull(defaults, "Default settings loaded");
                 AssertTrue(defaults.MaxConcurrentDownloads >= 1 && defaults.MaxConcurrentDownloads <= 4, "Default concurrency in 1..4");
+                AssertApprox(AppMeta.DefaultDiscordTargetMb, defaults.DefaultDiscordTargetMb, 0.01, "Default Discord target is 19.5 MB");
+                AssertTrue(defaults.PreferHardwareEncoding, "Default PreferHardwareEncoding is true");
 
                 AppSettings modified = defaults.Clone();
                 modified.OutputDirectory = Path.Combine(tempDir, "MyDownloads");
@@ -451,6 +553,8 @@ namespace DropFetch.Tests
                 modified.FilenameTemplate = "%(uploader)s - %(title)s.%(ext)s";
                 modified.MaxConcurrentDownloads = 3;
                 modified.SpeedLimitMBps = 12.5;
+                modified.DefaultDiscordTargetMb = 48.0;
+                modified.PreferHardwareEncoding = false;
                 modified.DefaultCookies = BrowserCookieSource.Edge;
                 modified.DefaultSponsorBlock = true;
                 modified.ClipboardWatcherEnabled = false;
@@ -458,7 +562,7 @@ namespace DropFetch.Tests
                 modified.OpenFolderOnQueueFinish = true;
                 modified.MinimizeToTray = true;
                 modified.TrayNotifications = false;
-                modified.LastPresetId = "discord-10mb";
+                modified.LastPresetId = "discord-20mb";
 
                 store.SaveSettings(modified);
                 AssertTrue(File.Exists(store.SettingsFilePath), "Settings JSON written to disk");
@@ -471,6 +575,8 @@ namespace DropFetch.Tests
                 AssertEqual(modified.FilenameTemplate, loaded.FilenameTemplate, "Roundtrip FilenameTemplate");
                 AssertEqual(modified.MaxConcurrentDownloads, loaded.MaxConcurrentDownloads, "Roundtrip MaxConcurrentDownloads");
                 AssertApprox(modified.SpeedLimitMBps, loaded.SpeedLimitMBps, 0.01, "Roundtrip SpeedLimitMBps");
+                AssertApprox(modified.DefaultDiscordTargetMb, loaded.DefaultDiscordTargetMb, 0.01, "Roundtrip DefaultDiscordTargetMb");
+                AssertEqual(modified.PreferHardwareEncoding, loaded.PreferHardwareEncoding, "Roundtrip PreferHardwareEncoding");
                 AssertEqual(modified.DefaultCookies, loaded.DefaultCookies, "Roundtrip DefaultCookies");
                 AssertEqual(modified.DefaultSponsorBlock, loaded.DefaultSponsorBlock, "Roundtrip DefaultSponsorBlock");
                 AssertEqual(modified.ClipboardWatcherEnabled, loaded.ClipboardWatcherEnabled, "Roundtrip ClipboardWatcherEnabled");
@@ -479,6 +585,32 @@ namespace DropFetch.Tests
                 AssertEqual(modified.MinimizeToTray, loaded.MinimizeToTray, "Roundtrip MinimizeToTray");
                 AssertEqual(modified.TrayNotifications, loaded.TrayNotifications, "Roundtrip TrayNotifications");
                 AssertEqual(modified.LastPresetId, loaded.LastPresetId, "Roundtrip LastPresetId");
+
+                // Legacy v1.0 settings.json migration: lastPresetId "discord-10mb" -> "discord-20mb"
+                File.WriteAllText(store.SettingsFilePath, "{\"lastPresetId\":\"discord-10mb\",\"maxConcurrentDownloads\":2}");
+                AppSettings migratedSettings = reloadedStore.LoadSettings();
+                AssertEqual("discord-20mb", migratedSettings.LastPresetId, "Legacy settings lastPresetId migrates discord-10mb -> discord-20mb");
+
+                // Legacy v1.0 history.json migration: mode "Discord10Mb" -> DownloadMode.Discord20Mb
+                string legacyHistoryJson = "[" +
+                    "{" +
+                    "\"id\":\"legacy-10mb\"," +
+                    "\"url\":\"https://www.tiktok.com/@legacy/video/111\"," +
+                    "\"platform\":\"TikTok\"," +
+                    "\"title\":\"Legacy Discord Clip\"," +
+                    "\"mode\":\"Discord10Mb\"," +
+                    "\"quality\":\"Q720p\"," +
+                    "\"outputFilePath\":\"C:\\\\Out\\\\legacy.mp4\"," +
+                    "\"fileSizeBytes\":8000000," +
+                    "\"completedAtUtc\":\"2026-01-01T00:00:00Z\"" +
+                    "}" +
+                    "]";
+                File.WriteAllText(store.HistoryFilePath, legacyHistoryJson);
+                List<HistoryEntry> migratedHistory = reloadedStore.LoadHistory();
+                AssertEqual(1, migratedHistory.Count, "Legacy history entry loaded cleanly");
+                AssertEqual("legacy-10mb", migratedHistory[0].Id, "Legacy history entry Id preserved");
+                AssertEqual(DownloadMode.Discord20Mb, migratedHistory[0].Mode, "Legacy Discord10Mb mode migrates to Discord20Mb");
+                store.ClearHistory();
 
                 // History CRUD
                 AssertEqual(0, store.LoadHistory().Count, "Initial history empty");
@@ -499,8 +631,8 @@ namespace DropFetch.Tests
                 h2.Url = "https://www.tiktok.com/@x/video/222";
                 h2.Platform = MediaPlatform.TikTok;
                 h2.Title = "Beta Funny Clip";
-                h2.Mode = DownloadMode.Discord10Mb;
-                h2.Quality = VideoQuality.Q720p;
+                h2.Mode = DownloadMode.Discord20Mb;
+                h2.Quality = VideoQuality.Q1080p;
                 h2.OutputFilePath = "C:\\Out\\beta.mp4";
                 h2.FileSizeBytes = 512000;
                 h2.CompletedAtUtc = DateTime.UtcNow.ToString("o");
@@ -679,9 +811,15 @@ namespace DropFetch.Tests
                 {
                     string inputMp4 = "C:\\Temp\\gameplay.mp4";
 
-                    string discordOut = local.SuggestOutputPath(inputMp4, LocalToolAction.Discord10Mb);
-                    AssertTrue(discordOut.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase), "Discord10Mb suggests .mp4");
-                    AssertTrue(!string.Equals(discordOut, inputMp4, StringComparison.OrdinalIgnoreCase), "Discord10Mb does not overwrite input");
+                    string discordOut = local.SuggestOutputPath(inputMp4, LocalToolAction.Discord20Mb);
+                    AssertTrue(discordOut.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase), "Discord20Mb suggests .mp4");
+                    AssertContainsIgnoreCase(discordOut, "_discord20mb", "Discord20Mb uses _discord20mb suffix");
+                    AssertTrue(!string.Equals(discordOut, inputMp4, StringComparison.OrdinalIgnoreCase), "Discord20Mb does not overwrite input");
+
+                    LocalToolRequest defaultReq = new LocalToolRequest();
+                    AssertEqual(LocalToolAction.Discord20Mb, defaultReq.Action, "LocalToolRequest defaults to Discord20Mb");
+                    AssertApprox(AppMeta.DefaultDiscordTargetMb, defaultReq.TargetMaxMegabytes, 0.01, "LocalToolRequest defaults to 19.5 MB");
+                    AssertTrue(defaultReq.PreferHardwareEncoding, "LocalToolRequest defaults PreferHardwareEncoding=true");
 
                     string mp3Out = local.SuggestOutputPath(inputMp4, LocalToolAction.ExtractMp3);
                     AssertTrue(mp3Out.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase), "ExtractMp3 suggests .mp3");
@@ -706,6 +844,70 @@ namespace DropFetch.Tests
         }
 
         // ------------------------------------------------------------
+        // 8b. v1.1.0 Metadata, Models & DownloadQueueManager Pause/Resume
+        // ------------------------------------------------------------
+        private static void TestV11ModelsAndQueuePauseResume()
+        {
+            AssertEqual("1.1.0", AppMeta.Version, "AppMeta.Version is 1.1.0");
+            AssertApprox(19.5, AppMeta.DefaultDiscordTargetMb, 0.001, "AppMeta.DefaultDiscordTargetMb is 19.5");
+
+            DownloadOptions opts = new DownloadOptions();
+            AssertApprox(19.5, opts.DiscordTargetMb, 0.001, "DownloadOptions.DiscordTargetMb defaults to 19.5");
+            AssertTrue(opts.PreferHardwareEncoding, "DownloadOptions.PreferHardwareEncoding defaults to true");
+
+            opts.DiscordTargetMb = 96.0;
+            opts.PreferHardwareEncoding = false;
+            DownloadOptions cloned = opts.Clone();
+            AssertApprox(96.0, cloned.DiscordTargetMb, 0.001, "DownloadOptions.Clone copies DiscordTargetMb");
+            AssertFalse(cloned.PreferHardwareEncoding, "DownloadOptions.Clone copies PreferHardwareEncoding");
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "DropFetch_QueuePause_" + Guid.NewGuid().ToString("N"));
+            string tempBin = Path.Combine(tempDir, "bin");
+            Directory.CreateDirectory(tempBin);
+            try
+            {
+                SettingsStore store = new SettingsStore(tempDir);
+                EngineManager engine = new EngineManager(tempBin);
+
+                using (DownloadQueueManager queue = new DownloadQueueManager(engine, store))
+                {
+                    int queueChangedEvents = 0;
+                    queue.QueueChanged += delegate { queueChangedEvents++; };
+
+                    AssertFalse(queue.IsPaused, "Queue starts unpaused");
+
+                    queue.PauseQueue();
+                    AssertTrue(queue.IsPaused, "PauseQueue sets IsPaused=true");
+                    AssertTrue(queueChangedEvents >= 1, "PauseQueue raises QueueChanged");
+
+                    DownloadOptions jobOpts = new DownloadOptions();
+                    jobOpts.Mode = DownloadMode.Discord20Mb;
+                    jobOpts.OutputDirectory = tempDir;
+
+                    DownloadJob queuedJob = queue.Enqueue("https://www.youtube.com/watch?v=dQw4w9WgXcQ", jobOpts, null);
+                    Thread.Sleep(80);
+                    AssertEqual(JobStatus.Queued, queuedJob.Status, "Paused queue keeps enqueued job in Queued state");
+                    AssertEqual(0, queue.ActiveCount, "Paused queue has 0 active jobs");
+                    AssertEqual(1, queue.QueuedCount, "Paused queue has 1 queued job");
+
+                    AssertTrue(queue.RemoveJob(queuedJob.Id), "RemoveJob removes paused queued job");
+                    AssertEqual(0, queue.QueuedCount, "Queue empty after removing paused job");
+
+                    int beforeResume = queueChangedEvents;
+                    queue.ResumeQueue();
+                    AssertFalse(queue.IsPaused, "ResumeQueue sets IsPaused=false");
+                    AssertTrue(queueChangedEvents > beforeResume, "ResumeQueue raises QueueChanged");
+
+                    AssertEqual(0, queue.RetryAllFailed(), "RetryAllFailed returns 0 when no failed jobs");
+                }
+            }
+            finally
+            {
+                TryDeleteDirectory(tempDir);
+            }
+        }
+
+        // ------------------------------------------------------------
         // 9. Headless UI Smoke Test
         // ------------------------------------------------------------
         private static void TestHeadlessUiSmoke()
@@ -720,17 +922,35 @@ namespace DropFetch.Tests
                 {
                     Application.EnableVisualStyles();
 
-                    // Smoke test SettingsView in isolation
+                    // Smoke test SettingsView & HistoryView (including Discord20Mb row) in isolation
                     SettingsStore store = new SettingsStore(tempDir);
+                    HistoryEntry discordHistory = new HistoryEntry();
+                    discordHistory.Id = "smoke-discord-20mb";
+                    discordHistory.Url = "https://www.youtube.com/watch?v=smoke";
+                    discordHistory.Platform = MediaPlatform.YouTube;
+                    discordHistory.Title = "Discord 20MB Smoke Clip";
+                    discordHistory.Mode = DownloadMode.Discord20Mb;
+                    discordHistory.Quality = VideoQuality.Q1080p;
+                    discordHistory.OutputFilePath = Path.Combine(tempDir, "smoke_discord20mb.mp4");
+                    discordHistory.FileSizeBytes = 12 * 1024 * 1024;
+                    store.AppendHistory(discordHistory);
+
                     EngineManager engine = new EngineManager(Path.Combine(tempDir, "bin"));
                     using (Form host = new Form())
                     using (SettingsView settingsView = new SettingsView(store, engine, new AppSettings()))
+                    using (HistoryView historyView = new HistoryView(store))
                     {
                         host.Size = new Size(960, 700);
                         host.Controls.Add(settingsView);
                         IntPtr settingsHandle = settingsView.Handle;
                         AssertTrue(settingsHandle != IntPtr.Zero, "SettingsView handle created");
                         settingsView.PerformLayout();
+
+                        host.Controls.Add(historyView);
+                        IntPtr historyHandle = historyView.Handle;
+                        AssertTrue(historyHandle != IntPtr.Zero, "HistoryView handle created");
+                        historyView.ReloadHistory();
+                        historyView.PerformLayout();
                     }
 
                     // Smoke test MainForm(false) without tray icon or clipboard hook

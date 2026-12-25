@@ -81,6 +81,8 @@ namespace DropFetch.Services
                     loaded.MinimizeToTray = GetBoolAnyKey(dict, "minimizeToTray", "MinimizeToTray", defaults.MinimizeToTray);
                     loaded.TrayNotifications = GetBoolAnyKey(dict, "trayNotifications", "TrayNotifications", defaults.TrayNotifications);
                     loaded.LastPresetId = GetStringAnyKey(dict, "lastPresetId", "LastPresetId", defaults.LastPresetId);
+                    loaded.DefaultDiscordTargetMb = GetDoubleAnyKey(dict, "defaultDiscordTargetMb", "DefaultDiscordTargetMb", defaults.DefaultDiscordTargetMb);
+                    loaded.PreferHardwareEncoding = GetBoolAnyKey(dict, "preferHardwareEncoding", "PreferHardwareEncoding", defaults.PreferHardwareEncoding);
 
                     return NormalizeSettings(loaded);
                 }
@@ -111,6 +113,8 @@ namespace DropFetch.Services
                 dict["minimizeToTray"] = normalized.MinimizeToTray;
                 dict["trayNotifications"] = normalized.TrayNotifications;
                 dict["lastPresetId"] = normalized.LastPresetId;
+                dict["defaultDiscordTargetMb"] = normalized.DefaultDiscordTargetMb;
+                dict["preferHardwareEncoding"] = normalized.PreferHardwareEncoding;
 
                 string json = JsonHelper.Serialize(dict, true);
                 WriteTextAtomic(_settingsFilePath, json);
@@ -318,7 +322,7 @@ namespace DropFetch.Services
                     entry.Url = GetStringAnyKey(item, "url", "Url", string.Empty);
                     entry.Platform = GetEnumAnyKey<MediaPlatform>(item, "platform", "Platform", MediaPlatform.Generic);
                     entry.Title = GetStringAnyKey(item, "title", "Title", string.Empty);
-                    entry.Mode = GetEnumAnyKey<DownloadMode>(item, "mode", "Mode", DownloadMode.VideoMp4);
+                    entry.Mode = GetDownloadModeAnyKey(item, "mode", "Mode", DownloadMode.VideoMp4);
                     entry.Quality = GetEnumAnyKey<VideoQuality>(item, "quality", "Quality", VideoQuality.Q1080p);
                     entry.OutputFilePath = GetStringAnyKey(item, "outputFilePath", "OutputFilePath", string.Empty);
                     long sizeBytes = GetLongAnyKey(item, "fileSizeBytes", "FileSizeBytes", 0L);
@@ -503,6 +507,23 @@ namespace DropFetch.Services
             else
             {
                 result.LastPresetId = result.LastPresetId.Trim();
+                if (string.Equals(result.LastPresetId, "discord-10mb", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.LastPresetId = "discord-20mb";
+                }
+            }
+
+            if (double.IsNaN(result.DefaultDiscordTargetMb) || double.IsInfinity(result.DefaultDiscordTargetMb))
+            {
+                result.DefaultDiscordTargetMb = AppMeta.DefaultDiscordTargetMb;
+            }
+            else if (result.DefaultDiscordTargetMb < 1.0)
+            {
+                result.DefaultDiscordTargetMb = 1.0;
+            }
+            else if (result.DefaultDiscordTargetMb > 500.0)
+            {
+                result.DefaultDiscordTargetMb = 500.0;
             }
 
             return result;
@@ -610,6 +631,25 @@ namespace DropFetch.Services
                 return JsonHelper.GetDouble(dict, altKey, fallback);
             }
             return fallback;
+        }
+
+        private static DownloadMode GetDownloadModeAnyKey(Dictionary<string, object> dict, string primaryKey, string altKey, DownloadMode fallback)
+        {
+            string key = dict.ContainsKey(primaryKey) ? primaryKey : (dict.ContainsKey(altKey) ? altKey : null);
+            if (key != null)
+            {
+                object raw;
+                if (dict.TryGetValue(key, out raw) && raw != null)
+                {
+                    string str = raw as string;
+                    if (str != null && string.Equals(str.Trim(), "Discord10Mb", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return DownloadMode.Discord20Mb;
+                    }
+                }
+            }
+
+            return GetEnumAnyKey<DownloadMode>(dict, primaryKey, altKey, fallback);
         }
 
         private static TEnum GetEnumAnyKey<TEnum>(Dictionary<string, object> dict, string primaryKey, string altKey, TEnum fallback)

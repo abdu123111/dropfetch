@@ -6,6 +6,12 @@ using System.Windows.Forms;
 using DropFetch.Core;
 using DropFetch.UI;
 
+#if !NET
+[assembly: System.Reflection.AssemblyVersion(AppMeta.Version)]
+[assembly: System.Reflection.AssemblyFileVersion(AppMeta.Version)]
+[assembly: System.Reflection.AssemblyInformationalVersion(AppMeta.Version)]
+#endif
+
 namespace DropFetch
 {
     internal static class Program

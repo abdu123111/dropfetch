@@ -14,9 +14,9 @@ namespace DropFetch.Services
 {
     public sealed class DownloadQueueManager : IDisposable
     {
-        private const long DiscordMaxBytes = 9961472L;         // 9.5 MB
-        private const long DiscordHardCeilingBytes = 10200000L; // ~9.73 MB safety ceiling for retry pass
         private const int MaxStderrBufferChars = 32768;
+        private const int TransientRetryDelayMs = 1500;
+        private const double DiscordCeilingMarginMb = 0.35;
 
         private static readonly Regex FfmpegDurationRegex = new Regex(
             @"Duration:\s*(?<h>\d+):(?<m>\d{2}):(?<s>\d{2}(?:\.\d+)?)",
@@ -36,6 +36,7 @@ namespace DropFetch.Services
         private readonly object _syncRoot;
         private readonly List<JobRuntime> _jobs;
         private int _maxConcurrent;
+        private bool _isPaused;
         private bool _disposed;
 
         public event Action<DownloadJob> JobUpdated;
@@ -59,6 +60,7 @@ namespace DropFetch.Services
             _syncRoot = new object();
             _jobs = new List<JobRuntime>();
             _maxConcurrent = 2;
+            _isPaused = false;
             _disposed = false;
 
             try
@@ -115,6 +117,46 @@ namespace DropFetch.Services
                     return CountQueuedUnsafe();
                 }
             }
+        }
+
+        public bool IsPaused
+        {
+            get
+            {
+                lock (_syncRoot)
+                {
+                    return _isPaused;
+                }
+            }
+        }
+
+        public void PauseQueue()
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _isPaused = true;
+            }
+
+            RaiseQueueChanged();
+        }
+
+        public void ResumeQueue()
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _isPaused = false;
+            }
+
+            RaiseQueueChanged();
+            TryStartNextJobs();
         }
 
         public List<DownloadJob> GetSnapshot()
@@ -296,17 +338,7 @@ namespace DropFetch.Services
                     return false;
                 }
 
-                runtime.CancelRequested = false;
-                runtime.Removed = false;
-                runtime.ActiveProcess = null;
-                runtime.Job.Status = JobStatus.Queued;
-                runtime.Job.ProgressPercent = 0.0;
-                runtime.Job.SpeedText = string.Empty;
-                runtime.Job.EtaText = string.Empty;
-                runtime.Job.StatusMessage = "Queued";
-                runtime.Job.ErrorMessage = string.Empty;
-                runtime.Job.OutputFilePath = string.Empty;
-                runtime.Job.CompletedAtUtc = null;
+                ResetRuntimeForRetryUnsafe(runtime);
                 jobToUpdate = runtime.Job;
             }
 
@@ -319,6 +351,41 @@ namespace DropFetch.Services
             }
 
             return false;
+        }
+
+        public int RetryAllFailed()
+        {
+            List<DownloadJob> retried = new List<DownloadJob>();
+
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                {
+                    return 0;
+                }
+
+                for (int i = 0; i < _jobs.Count; i++)
+                {
+                    JobRuntime runtime = _jobs[i];
+                    if (!runtime.IsRunning && !runtime.Removed && runtime.Job.Status == JobStatus.Failed)
+                    {
+                        ResetRuntimeForRetryUnsafe(runtime);
+                        retried.Add(runtime.Job);
+                    }
+                }
+            }
+
+            if (retried.Count > 0)
+            {
+                for (int i = 0; i < retried.Count; i++)
+                {
+                    RaiseJobUpdated(retried[i]);
+                }
+                RaiseQueueChanged();
+                TryStartNextJobs();
+            }
+
+            return retried.Count;
         }
 
         public bool RemoveJob(string jobId)
@@ -635,9 +702,24 @@ namespace DropFetch.Services
             return toStart;
         }
 
+        private static void ResetRuntimeForRetryUnsafe(JobRuntime runtime)
+        {
+            runtime.CancelRequested = false;
+            runtime.Removed = false;
+            runtime.ActiveProcess = null;
+            runtime.Job.Status = JobStatus.Queued;
+            runtime.Job.ProgressPercent = 0.0;
+            runtime.Job.SpeedText = string.Empty;
+            runtime.Job.EtaText = string.Empty;
+            runtime.Job.StatusMessage = "Queued";
+            runtime.Job.ErrorMessage = string.Empty;
+            runtime.Job.OutputFilePath = string.Empty;
+            runtime.Job.CompletedAtUtc = null;
+        }
+
         private void ClaimNextJobsUnsafe(List<JobRuntime> toStart)
         {
-            if (_disposed)
+            if (_disposed || _isPaused)
             {
                 return;
             }
@@ -740,72 +822,151 @@ namespace DropFetch.Services
                 string joinedArgs = YtDlpArgBuilder.JoinArgs(args);
 
                 string lastDestinationPath = string.Empty;
-                StringBuilder stderrBuffer = new StringBuilder();
-                StringBuilder stdoutErrorBuffer = new StringBuilder();
-                object lineSync = new object();
+                const int maxAttempts = 2;
 
-                int exitCode;
-                if (!RunYtDlpProcess(
-                    runtime,
-                    engine.YtDlpPath,
-                    joinedArgs,
-                    resolvedOutputDir,
-                    lineSync,
-                    stderrBuffer,
-                    stdoutErrorBuffer,
-                    ref lastDestinationPath,
-                    out exitCode))
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
                 {
                     if (IsCancelledOrDisposed(runtime))
                     {
                         MarkCancelled(runtime);
+                        return;
                     }
-                    else
+
+                    lastDestinationPath = string.Empty;
+                    StringBuilder stderrBuffer = new StringBuilder();
+                    StringBuilder stdoutErrorBuffer = new StringBuilder();
+                    object lineSync = new object();
+
+                    int exitCode;
+                    bool launched = RunYtDlpProcess(
+                        runtime,
+                        engine.YtDlpPath,
+                        joinedArgs,
+                        resolvedOutputDir,
+                        lineSync,
+                        stderrBuffer,
+                        stdoutErrorBuffer,
+                        ref lastDestinationPath,
+                        out exitCode);
+
+                    if (IsCancelledOrDisposed(runtime))
+                    {
+                        MarkCancelled(runtime);
+                        return;
+                    }
+
+                    if (!launched)
                     {
                         MarkFailed(runtime, "Failed to launch yt-dlp process.");
+                        return;
                     }
-                    return;
-                }
 
-                if (IsCancelledOrDisposed(runtime))
-                {
-                    MarkCancelled(runtime);
-                    return;
-                }
+                    if (exitCode == 0)
+                    {
+                        break;
+                    }
 
-                if (exitCode != 0)
-                {
                     string rawErr = stderrBuffer.ToString();
                     if (rawErr.Trim().Length == 0)
                     {
                         rawErr = stdoutErrorBuffer.ToString();
                     }
+
+                    if (attempt < maxAttempts && IsTransientNetworkError(rawErr))
+                    {
+                        bool cancelledBeforeRetry = false;
+                        lock (_syncRoot)
+                        {
+                            if (runtime.CancelRequested || runtime.Removed || _disposed)
+                            {
+                                cancelledBeforeRetry = true;
+                            }
+                            else
+                            {
+                                runtime.Job.Status = JobStatus.FetchingInfo;
+                                runtime.Job.ProgressPercent = 0.0;
+                                runtime.Job.SpeedText = string.Empty;
+                                runtime.Job.EtaText = string.Empty;
+                                runtime.Job.StatusMessage = "Network hiccup detected; retrying in 1.5s...";
+                            }
+                        }
+
+                        if (cancelledBeforeRetry)
+                        {
+                            MarkCancelled(runtime);
+                            return;
+                        }
+
+                        RaiseJobUpdated(runtime.Job);
+
+                        if (!WaitWithCancellation(runtime, TransientRetryDelayMs))
+                        {
+                            MarkCancelled(runtime);
+                            return;
+                        }
+
+                        lock (_syncRoot)
+                        {
+                            if (runtime.CancelRequested || runtime.Removed || _disposed)
+                            {
+                                cancelledBeforeRetry = true;
+                            }
+                            else
+                            {
+                                runtime.Job.Status = JobStatus.FetchingInfo;
+                                runtime.Job.StatusMessage = "Retrying download (attempt 2/2)...";
+                            }
+                        }
+
+                        if (cancelledBeforeRetry)
+                        {
+                            MarkCancelled(runtime);
+                            return;
+                        }
+
+                        RaiseJobUpdated(runtime.Job);
+                        continue;
+                    }
+
                     string friendly = OutputParser.ExtractFriendlyError(rawErr);
                     MarkFailed(runtime, friendly);
                     return;
                 }
 
                 string finalPath = ResolveFinalOutputFile(lastDestinationPath, resolvedOutputDir, options.Mode, jobStartUtc);
+                bool discordCompressed = false;
+                long originalBytesBeforeCompress = 0L;
+                double discordTargetMbUsed = AppMeta.DefaultDiscordTargetMb;
 
-                if (options.Mode == DownloadMode.Discord10Mb &&
+                if (options.Mode == DownloadMode.Discord20Mb &&
                     !string.IsNullOrEmpty(finalPath) &&
                     File.Exists(finalPath) &&
                     engine.HasFfmpeg &&
                     !string.IsNullOrEmpty(engine.FfmpegPath) &&
                     File.Exists(engine.FfmpegPath))
                 {
+                    double targetMb = ResolveDiscordTargetMb(options);
+                    long targetBytes = (long)(targetMb * 1024.0 * 1024.0);
+                    long hardCeilingBytes = (long)((targetMb + DiscordCeilingMarginMb) * 1024.0 * 1024.0);
+
                     long currentLen = SafeGetFileLength(finalPath);
-                    if (currentLen > DiscordMaxBytes)
+                    if (currentLen > targetBytes)
                     {
+                        originalBytesBeforeCompress = currentLen;
+                        discordTargetMbUsed = targetMb;
+
                         string compressedPath;
                         string compressError;
+                        bool fellBackToCpu;
                         bool compressedOk = RunDiscordCompressionPass(
                             runtime,
                             engine,
                             finalPath,
-                            9.5,
+                            targetMb,
+                            options.PreferHardwareEncoding,
                             out compressedPath,
-                            out compressError);
+                            out compressError,
+                            out fellBackToCpu);
 
                         if (IsCancelledOrDisposed(runtime))
                         {
@@ -820,19 +981,24 @@ namespace DropFetch.Services
                         }
 
                         finalPath = compressedPath;
+                        discordCompressed = true;
 
                         long afterPass1Len = SafeGetFileLength(finalPath);
-                        if (afterPass1Len > DiscordHardCeilingBytes)
+                        if (afterPass1Len > hardCeilingBytes)
                         {
+                            double tighterTargetMb = Math.Max(1.0, targetMb * 0.90);
                             string tighterPath;
                             string tighterError;
+                            bool allowHardwarePass2 = options.PreferHardwareEncoding && !fellBackToCpu;
                             bool tighterOk = RunDiscordCompressionPass(
                                 runtime,
                                 engine,
                                 finalPath,
-                                8.2,
+                                tighterTargetMb,
+                                allowHardwarePass2,
                                 out tighterPath,
-                                out tighterError);
+                                out tighterError,
+                                out fellBackToCpu);
 
                             if (IsCancelledOrDisposed(runtime))
                             {
@@ -887,7 +1053,22 @@ namespace DropFetch.Services
                     {
                         runtime.Job.Title = Path.GetFileNameWithoutExtension(finalPath);
                     }
-                    runtime.Job.StatusMessage = copiedToClipboard ? "Completed (copied to clipboard)" : "Completed";
+                    if (discordCompressed && originalBytesBeforeCompress > 0L && finalBytes > 0L)
+                    {
+                        string compressedStatus = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "Compressed {0} -> {1} (Discord {2:0.#}MB)",
+                            PlatformDetector.FormatBytes(originalBytesBeforeCompress),
+                            PlatformDetector.FormatBytes(finalBytes),
+                            Math.Ceiling(discordTargetMbUsed));
+                        runtime.Job.StatusMessage = copiedToClipboard
+                            ? compressedStatus + " (copied to clipboard)"
+                            : compressedStatus;
+                    }
+                    else
+                    {
+                        runtime.Job.StatusMessage = copiedToClipboard ? "Completed (copied to clipboard)" : "Completed";
+                    }
                     runtime.Job.ErrorMessage = string.Empty;
                     runtime.Job.CompletedAtUtc = DateTime.UtcNow;
                 }
@@ -1170,11 +1351,14 @@ namespace DropFetch.Services
             EngineStatus engine,
             string inputPath,
             double targetMaxMb,
+            bool preferHardwareEncoding,
             out string finalCompressedPath,
-            out string errorMessage)
+            out string errorMessage,
+            out bool fellBackToCpu)
         {
             finalCompressedPath = string.Empty;
             errorMessage = string.Empty;
+            fellBackToCpu = false;
 
             double durationSeconds = runtime.Job.DurationSeconds;
             if (durationSeconds <= 0.0)
@@ -1202,6 +1386,132 @@ namespace DropFetch.Services
             string tempOutputPath = Path.Combine(dir, baseName + ".discord_tmp_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".mp4");
             SafeDeleteFile(tempOutputPath);
 
+            string preferredEncoder = "libx264";
+            if (preferHardwareEncoding)
+            {
+                string detectedHw = _engineManager.DetectHardwareH264Encoder(engine);
+                if (!string.IsNullOrEmpty(detectedHw))
+                {
+                    preferredEncoder = detectedHw;
+                }
+            }
+
+            string encodeError;
+            bool encoded = ExecuteDiscordFfmpegEncode(
+                runtime,
+                engine,
+                dir,
+                inputPath,
+                tempOutputPath,
+                durationSeconds,
+                targetMaxMb,
+                preferredEncoder,
+                out encodeError);
+
+            if (IsCancelledOrDisposed(runtime))
+            {
+                SafeDeleteFile(tempOutputPath);
+                return false;
+            }
+
+            if (!encoded && !string.Equals(preferredEncoder, "libx264", StringComparison.OrdinalIgnoreCase))
+            {
+                fellBackToCpu = true;
+                SafeDeleteFile(tempOutputPath);
+
+                bool cancelledBeforeFallback = false;
+                lock (_syncRoot)
+                {
+                    if (runtime.CancelRequested || runtime.Removed || _disposed)
+                    {
+                        cancelledBeforeFallback = true;
+                    }
+                    else
+                    {
+                        runtime.Job.Status = JobStatus.PostProcessing;
+                        runtime.Job.ProgressPercent = 0.0;
+                        runtime.Job.SpeedText = string.Empty;
+                        runtime.Job.EtaText = string.Empty;
+                        runtime.Job.StatusMessage = "GPU encoder failed; falling back to CPU (libx264)...";
+                    }
+                }
+
+                if (cancelledBeforeFallback)
+                {
+                    return false;
+                }
+
+                RaiseJobUpdated(runtime.Job);
+
+                encoded = ExecuteDiscordFfmpegEncode(
+                    runtime,
+                    engine,
+                    dir,
+                    inputPath,
+                    tempOutputPath,
+                    durationSeconds,
+                    targetMaxMb,
+                    "libx264",
+                    out encodeError);
+
+                if (IsCancelledOrDisposed(runtime))
+                {
+                    SafeDeleteFile(tempOutputPath);
+                    return false;
+                }
+            }
+
+            if (!encoded)
+            {
+                SafeDeleteFile(tempOutputPath);
+                errorMessage = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Discord {0:0.#} MB compression failed: {1}",
+                    Math.Ceiling(targetMaxMb),
+                    string.IsNullOrEmpty(encodeError) ? "FFmpeg exited with an error." : encodeError);
+                return false;
+            }
+
+            string targetPath = Path.ChangeExtension(inputPath, ".mp4");
+            try
+            {
+                if (!string.Equals(inputPath, targetPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    SafeDeleteFile(inputPath);
+                }
+                SafeDeleteFile(targetPath);
+                File.Move(tempOutputPath, targetPath);
+                finalCompressedPath = targetPath;
+                return true;
+            }
+            catch (Exception moveEx)
+            {
+                if (File.Exists(tempOutputPath))
+                {
+                    finalCompressedPath = tempOutputPath;
+                    return true;
+                }
+                errorMessage = "Could not finalize compressed Discord video: " + moveEx.Message;
+                return false;
+            }
+        }
+
+        private bool ExecuteDiscordFfmpegEncode(
+            JobRuntime runtime,
+            EngineStatus engine,
+            string workingDir,
+            string inputPath,
+            string tempOutputPath,
+            double durationSeconds,
+            double targetMaxMb,
+            string videoEncoder,
+            out string errorDetail)
+        {
+            errorDetail = string.Empty;
+            string effectiveEncoder = string.IsNullOrEmpty(videoEncoder) ? "libx264" : videoEncoder;
+            string encoderLabel = GetEncoderDisplayLabel(effectiveEncoder);
+            bool isGpu = !string.Equals(effectiveEncoder, "libx264", StringComparison.OrdinalIgnoreCase);
+
             lock (_syncRoot)
             {
                 if (runtime.CancelRequested || runtime.Removed || _disposed)
@@ -1212,7 +1522,16 @@ namespace DropFetch.Services
                 runtime.Job.ProgressPercent = 0.0;
                 runtime.Job.SpeedText = string.Empty;
                 runtime.Job.EtaText = string.Empty;
-                runtime.Job.StatusMessage = "Compressing to fit under 10 MB for Discord...";
+                runtime.Job.StatusMessage = isGpu
+                    ? string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Compressing under {0:0.#} MB for Discord ({1})...",
+                        Math.Ceiling(targetMaxMb),
+                        encoderLabel)
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Compressing under {0:0.#} MB for Discord...",
+                        Math.Ceiling(targetMaxMb));
             }
             RaiseJobUpdated(runtime.Job);
 
@@ -1220,7 +1539,8 @@ namespace DropFetch.Services
                 inputPath,
                 tempOutputPath,
                 durationSeconds,
-                targetMaxMb);
+                targetMaxMb,
+                effectiveEncoder);
 
             if (!ContainsArgIgnoreCase(ffArgs, "-y"))
             {
@@ -1230,7 +1550,7 @@ namespace DropFetch.Services
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = engine.FfmpegPath;
             psi.Arguments = YtDlpArgBuilder.JoinArgs(ffArgs);
-            psi.WorkingDirectory = dir;
+            psi.WorkingDirectory = workingDir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;
@@ -1275,10 +1595,16 @@ namespace DropFetch.Services
                         {
                             runtime.Job.Status = JobStatus.PostProcessing;
                             runtime.Job.ProgressPercent = pct;
-                            runtime.Job.StatusMessage = string.Format(
-                                CultureInfo.InvariantCulture,
-                                "Compressing for Discord ({0:0}%)...",
-                                pct);
+                            runtime.Job.StatusMessage = isGpu
+                                ? string.Format(
+                                    CultureInfo.InvariantCulture,
+                                    "Compressing for Discord ({0:0}%, {1})...",
+                                    pct,
+                                    encoderLabel)
+                                : string.Format(
+                                    CultureInfo.InvariantCulture,
+                                    "Compressing for Discord ({0:0}%)...",
+                                    pct);
                             shouldNotify = true;
                         }
                     }
@@ -1295,8 +1621,7 @@ namespace DropFetch.Services
             {
                 if (!StartTrackedProcess(runtime, ffProc))
                 {
-                    SafeDeleteFile(tempOutputPath);
-                    errorMessage = "Failed to launch FFmpeg for Discord compression.";
+                    errorDetail = "Failed to launch FFmpeg for Discord compression.";
                     return false;
                 }
 
@@ -1307,8 +1632,7 @@ namespace DropFetch.Services
             }
             catch (Exception ex)
             {
-                SafeDeleteFile(tempOutputPath);
-                errorMessage = "Discord 10 MB compression failed: " + ex.Message;
+                errorDetail = ex.Message;
                 return false;
             }
             finally
@@ -1325,39 +1649,185 @@ namespace DropFetch.Services
 
             if (IsCancelledOrDisposed(runtime))
             {
-                SafeDeleteFile(tempOutputPath);
                 return false;
             }
 
             if (ffExitCode != 0 || !File.Exists(tempOutputPath) || SafeGetFileLength(tempOutputPath) <= 0L)
             {
-                SafeDeleteFile(tempOutputPath);
-                errorMessage = "Discord 10 MB compression failed: " + OutputParser.ExtractFriendlyError(ffStderr.ToString());
+                errorDetail = OutputParser.ExtractFriendlyError(ffStderr.ToString());
                 return false;
             }
 
-            string targetPath = Path.ChangeExtension(inputPath, ".mp4");
-            try
+            return true;
+        }
+
+        private static double ResolveDiscordTargetMb(DownloadOptions options)
+        {
+            if (options != null &&
+                !double.IsNaN(options.DiscordTargetMb) &&
+                !double.IsInfinity(options.DiscordTargetMb) &&
+                options.DiscordTargetMb > 0.5 &&
+                options.DiscordTargetMb <= 500.0)
             {
-                if (!string.Equals(inputPath, targetPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    SafeDeleteFile(inputPath);
-                }
-                SafeDeleteFile(targetPath);
-                File.Move(tempOutputPath, targetPath);
-                finalCompressedPath = targetPath;
-                return true;
+                return options.DiscordTargetMb;
             }
-            catch (Exception moveEx)
+
+            return AppMeta.DefaultDiscordTargetMb;
+        }
+
+        private static string GetEncoderDisplayLabel(string encoder)
+        {
+            if (string.Equals(encoder, "h264_nvenc", StringComparison.OrdinalIgnoreCase))
             {
-                if (File.Exists(tempOutputPath))
+                return "NVENC";
+            }
+            if (string.Equals(encoder, "h264_amf", StringComparison.OrdinalIgnoreCase))
+            {
+                return "AMF";
+            }
+            if (string.Equals(encoder, "h264_qsv", StringComparison.OrdinalIgnoreCase))
+            {
+                return "QSV";
+            }
+            return "CPU";
+        }
+
+        private bool WaitWithCancellation(JobRuntime runtime, int totalMs)
+        {
+            int elapsed = 0;
+            const int stepMs = 100;
+            while (elapsed < totalMs)
+            {
+                if (IsCancelledOrDisposed(runtime))
                 {
-                    finalCompressedPath = tempOutputPath;
-                    return true;
+                    return false;
                 }
-                errorMessage = "Could not finalize compressed Discord video: " + moveEx.Message;
+
+                int remaining = totalMs - elapsed;
+                int sleepMs = remaining < stepMs ? remaining : stepMs;
+                Thread.Sleep(sleepMs);
+                elapsed += sleepMs;
+            }
+
+            return !IsCancelledOrDisposed(runtime);
+        }
+
+        private static bool IsTransientNetworkError(string rawError)
+        {
+            if (string.IsNullOrWhiteSpace(rawError))
+            {
                 return false;
             }
+
+            if (ContainsAnyIgnoreCase(rawError,
+                "private video",
+                "this video is private",
+                "account is private",
+                "protected tweets",
+                "post is private",
+                "private account",
+                "video unavailable",
+                "this video is unavailable",
+                "video has been removed",
+                "video has been deleted",
+                "no longer available",
+                "copyright claim",
+                "removed by the uploader",
+                "tweet has been deleted",
+                "sign in to confirm",
+                "age-restricted",
+                "age restricted",
+                "login required",
+                "requires authentication",
+                "must be logged in",
+                "log in to view",
+                "use --cookies",
+                "cookies-from-browser",
+                "members-only",
+                "members only",
+                "subscribers only",
+                "subscriber-only",
+                "not a bot",
+                "not available in your country",
+                "not available in your region",
+                "geo-restricted",
+                "geo restricted",
+                "geo-blocked",
+                "geoblocked",
+                "ffmpeg is not installed",
+                "ffmpeg not found",
+                "cannot find ffmpeg",
+                "requested format is not available",
+                "no video formats found",
+                "unsupported url",
+                "is not a valid url",
+                "invalid url",
+                "no suitable extractor",
+                "http error 403",
+                "403: forbidden",
+                "http error 404",
+                "404: not found",
+                "no space left on device",
+                "disk full",
+                "permission denied",
+                "access is denied",
+                "premieres in",
+                "is offline"))
+            {
+                return false;
+            }
+
+            return ContainsAnyIgnoreCase(rawError,
+                "timed out",
+                "timeout",
+                "connection reset",
+                "connection refused",
+                "connection aborted",
+                "connection closed",
+                "remote end closed connection",
+                "remotedisconnected",
+                "incomplete read",
+                "incompleteread",
+                "broken pipe",
+                "network is unreachable",
+                "temporary failure in name resolution",
+                "getaddrinfo failed",
+                "name or service not known",
+                "failed to resolve",
+                "nodename nor servname",
+                "urlopen error",
+                "transport error",
+                "no route to host",
+                "socket error",
+                "eof occurred in violation of protocol",
+                "ssl:",
+                "unable to download webpage",
+                "http error 500",
+                "http error 502",
+                "http error 503",
+                "http error 504",
+                "502: bad gateway",
+                "503: service unavailable",
+                "504: gateway timeout",
+                "giving up after");
+        }
+
+        private static bool ContainsAnyIgnoreCase(string source, params string[] needles)
+        {
+            if (string.IsNullOrEmpty(source) || needles == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < needles.Length; i++)
+            {
+                if (source.IndexOf(needles[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static double ProbeDurationSeconds(EngineStatus engine, string filePath)
@@ -1671,7 +2141,7 @@ namespace DropFetch.Services
                     return ".m4a";
                 case DownloadMode.Gif:
                     return ".gif";
-                case DownloadMode.Discord10Mb:
+                case DownloadMode.Discord20Mb:
                 case DownloadMode.VideoMp4:
                 default:
                     return ".mp4";

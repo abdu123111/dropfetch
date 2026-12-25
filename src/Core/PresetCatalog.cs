@@ -45,12 +45,12 @@ namespace DropFetch.Core
             presets.Add(p720);
 
             PresetDefinition pDiscord = new PresetDefinition();
-            pDiscord.Id = "discord-10mb";
-            pDiscord.Name = "Discord 10MB";
-            pDiscord.ShortBadge = "10MB";
-            pDiscord.Description = "Auto-compressed MP4 sized under 10 MB for instant Discord uploads.";
-            pDiscord.Mode = DownloadMode.Discord10Mb;
-            pDiscord.Quality = VideoQuality.Q720p;
+            pDiscord.Id = "discord-20mb";
+            pDiscord.Name = "Discord 20MB";
+            pDiscord.ShortBadge = "20MB";
+            pDiscord.Description = "Auto-compressed MP4 sized under 20 MB for instant Discord uploads.";
+            pDiscord.Mode = DownloadMode.Discord20Mb;
+            pDiscord.Quality = VideoQuality.Q1080p;
             pDiscord.SponsorBlockDefault = false;
             presets.Add(pDiscord);
 
@@ -108,6 +108,10 @@ namespace DropFetch.Core
             if (!string.IsNullOrWhiteSpace(id))
             {
                 string trimmed = id.Trim();
+                if (string.Equals(trimmed, "discord-10mb", StringComparison.OrdinalIgnoreCase))
+                {
+                    trimmed = "discord-20mb";
+                }
                 for (int i = 0; i < _all.Count; i++)
                 {
                     PresetDefinition preset = _all[i];

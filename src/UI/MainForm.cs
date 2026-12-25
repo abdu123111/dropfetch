@@ -826,6 +826,62 @@ namespace DropFetch.UI
             InspectEnginesInBackground();
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.D1) || keyData == (Keys.Control | Keys.NumPad1))
+            {
+                SwitchTab(TabDownload);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D2) || keyData == (Keys.Control | Keys.NumPad2))
+            {
+                SwitchTab(TabQueue);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D3) || keyData == (Keys.Control | Keys.NumPad3))
+            {
+                SwitchTab(TabLocalTools);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D4) || keyData == (Keys.Control | Keys.NumPad4))
+            {
+                SwitchTab(TabHistory);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D5) || keyData == (Keys.Control | Keys.NumPad5))
+            {
+                SwitchTab(TabSettings);
+                return true;
+            }
+
+            if (keyData == (Keys.Control | Keys.V) && _activeTabIndex == TabDownload)
+            {
+                Control focused = GetDeepestActiveControl();
+                if (!(focused is TextBoxBase))
+                {
+                    _downloadView.PasteFromClipboardAndPreview();
+                    return true;
+                }
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private Control GetDeepestActiveControl()
+        {
+            Control current = this.ActiveControl;
+            while (current != null)
+            {
+                IContainerControl container = current as IContainerControl;
+                if (container == null || container.ActiveControl == null || object.ReferenceEquals(container.ActiveControl, current))
+                {
+                    break;
+                }
+                current = container.ActiveControl;
+            }
+            return current;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);

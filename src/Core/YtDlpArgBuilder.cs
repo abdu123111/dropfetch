@@ -91,6 +91,11 @@ namespace DropFetch.Core
 
         public static string BuildFormatSelector(DownloadMode mode, VideoQuality quality)
         {
+            return BuildFormatSelector(mode, quality, AppMeta.DefaultDiscordTargetMb);
+        }
+
+        public static string BuildFormatSelector(DownloadMode mode, VideoQuality quality, double discordTargetMb)
+        {
             int maxHeight = GetMaxHeight(quality);
 
             switch (mode)
@@ -102,12 +107,15 @@ namespace DropFetch.Core
                 case DownloadMode.AudioM4a:
                     return "bestaudio[ext=m4a]/bestaudio/best";
 
-                case DownloadMode.Discord10Mb:
+                case DownloadMode.Discord20Mb:
                     {
-                        int discordCap = (maxHeight > 0 && maxHeight < 720) ? maxHeight : 720;
+                        double safeTargetMb = SanitizeDiscordTargetMb(discordTargetMb);
+                        int defaultCap = safeTargetMb >= 15.0 ? 1080 : 720;
+                        int discordCap = (maxHeight > 0 && maxHeight < defaultCap) ? maxHeight : defaultCap;
                         return string.Format(
                             CultureInfo.InvariantCulture,
-                            "best[filesize<9.5M][ext=mp4]/best[filesize_approx<9.5M][ext=mp4]/bestvideo[height<={0}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={0}]+bestaudio/best[height<={0}]/best",
+                            "best[filesize<{0:0.#}M][ext=mp4]/best[filesize_approx<{0:0.#}M][ext=mp4]/bestvideo[height<={1}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={1}]+bestaudio/best[height<={1}]/best",
+                            safeTargetMb,
                             discordCap);
                     }
 
@@ -163,15 +171,15 @@ namespace DropFetch.Core
             args.Add("-o");
             args.Add(template);
 
-            string formatSelector = BuildFormatSelector(opts.Mode, opts.Quality);
+            string formatSelector = BuildFormatSelector(opts.Mode, opts.Quality, opts.DiscordTargetMb);
             args.Add("-f");
             args.Add(formatSelector);
 
-            AppendModeSpecificArgs(args, opts.Mode, opts.Quality);
+            AppendModeSpecificArgs(args, opts.Mode, opts.Quality, opts.DiscordTargetMb);
             AppendTrimArgs(args, opts.TrimStart, opts.TrimEnd);
 
             if (opts.EmbedSubtitles &&
-                (opts.Mode == DownloadMode.VideoMp4 || opts.Mode == DownloadMode.Discord10Mb))
+                (opts.Mode == DownloadMode.VideoMp4 || opts.Mode == DownloadMode.Discord20Mb))
             {
                 string subLangs = string.IsNullOrWhiteSpace(opts.SubtitleLangs)
                     ? "en,ar"
@@ -269,9 +277,7 @@ namespace DropFetch.Core
             double safeDuration = (double.IsNaN(durationSeconds) || double.IsInfinity(durationSeconds) || durationSeconds < 1.0)
                 ? 1.0
                 : durationSeconds;
-            double safeTargetMb = (double.IsNaN(targetMaxMb) || double.IsInfinity(targetMaxMb) || targetMaxMb <= 0.5)
-                ? 9.5
-                : targetMaxMb;
+            double safeTargetMb = SanitizeDiscordTargetMb(targetMaxMb);
             int safeAudioKbps = audioBitrateKbps < 0 ? 0 : audioBitrateKbps;
 
             // 1 MiB = 8192 kilobits; keep 5% safety headroom for MP4 muxing overhead.
@@ -283,9 +289,9 @@ namespace DropFetch.Core
             {
                 videoKbps = 180;
             }
-            else if (videoKbps > 20000)
+            else if (videoKbps > 25000)
             {
-                videoKbps = 20000;
+                videoKbps = 25000;
             }
 
             return videoKbps;
@@ -293,12 +299,15 @@ namespace DropFetch.Core
 
         public static List<string> BuildDiscordCompressFfmpegArgs(string inputPath, string outputPath, double durationSeconds, double targetMaxMb)
         {
+            return BuildDiscordCompressFfmpegArgs(inputPath, outputPath, durationSeconds, targetMaxMb, "libx264");
+        }
+
+        public static List<string> BuildDiscordCompressFfmpegArgs(string inputPath, string outputPath, double durationSeconds, double targetMaxMb, string videoEncoder)
+        {
             double safeDuration = (double.IsNaN(durationSeconds) || double.IsInfinity(durationSeconds) || durationSeconds < 1.0)
                 ? 30.0
                 : durationSeconds;
-            double safeTargetMb = (double.IsNaN(targetMaxMb) || double.IsInfinity(targetMaxMb) || targetMaxMb <= 0.5)
-                ? 9.5
-                : targetMaxMb;
+            double safeTargetMb = SanitizeDiscordTargetMb(targetMaxMb);
 
             int audioKbps;
             if (safeDuration > 180.0)
@@ -316,21 +325,51 @@ namespace DropFetch.Core
 
             int videoKbps = ComputeTargetVideoBitrateKbps(safeDuration, safeTargetMb, audioKbps);
             int bufSizeKbps = videoKbps * 2;
-            int targetHeight = videoKbps < 500 ? 480 : 720;
+            int targetHeight = videoKbps < 500 ? 480 : (videoKbps < 1800 ? 720 : 1080);
 
             string vf = string.Format(
                 CultureInfo.InvariantCulture,
                 "scale=-2:'min({0},ih)',scale=trunc(iw/2)*2:trunc(ih/2)*2",
                 targetHeight);
 
+            string encoder = string.IsNullOrWhiteSpace(videoEncoder) ? "libx264" : videoEncoder.Trim();
+
             List<string> args = new List<string>();
             args.Add("-y");
             args.Add("-i");
             args.Add(inputPath != null ? inputPath : "");
-            args.Add("-c:v");
-            args.Add("libx264");
-            args.Add("-preset");
-            args.Add("veryfast");
+
+            if (string.Equals(encoder, "h264_nvenc", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_nvenc");
+                args.Add("-preset");
+                args.Add("p4");
+                args.Add("-rc");
+                args.Add("vbr");
+            }
+            else if (string.Equals(encoder, "h264_amf", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_amf");
+                args.Add("-rc");
+                args.Add("vbr_peak");
+            }
+            else if (string.Equals(encoder, "h264_qsv", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-c:v");
+                args.Add("h264_qsv");
+                args.Add("-preset");
+                args.Add("faster");
+            }
+            else
+            {
+                args.Add("-c:v");
+                args.Add("libx264");
+                args.Add("-preset");
+                args.Add("veryfast");
+            }
+
             args.Add("-b:v");
             args.Add(string.Format(CultureInfo.InvariantCulture, "{0}k", videoKbps));
             args.Add("-maxrate");
@@ -354,7 +393,16 @@ namespace DropFetch.Core
             return args;
         }
 
-        private static void AppendModeSpecificArgs(List<string> args, DownloadMode mode, VideoQuality quality)
+        private static double SanitizeDiscordTargetMb(double targetMaxMb)
+        {
+            if (double.IsNaN(targetMaxMb) || double.IsInfinity(targetMaxMb) || targetMaxMb <= 0.5)
+            {
+                return AppMeta.DefaultDiscordTargetMb;
+            }
+            return targetMaxMb;
+        }
+
+        private static void AppendModeSpecificArgs(List<string> args, DownloadMode mode, VideoQuality quality, double discordTargetMb)
         {
             switch (mode)
             {
@@ -394,10 +442,12 @@ namespace DropFetch.Core
                     args.Add("--add-metadata");
                     break;
 
-                case DownloadMode.Discord10Mb:
+                case DownloadMode.Discord20Mb:
                     {
+                        double safeTargetMb = SanitizeDiscordTargetMb(discordTargetMb);
+                        int defaultCap = safeTargetMb >= 15.0 ? 1080 : 720;
                         int cap = GetMaxHeight(quality);
-                        int discordCap = (cap > 0 && cap < 720) ? cap : 720;
+                        int discordCap = (cap > 0 && cap < defaultCap) ? cap : defaultCap;
                         args.Add("-S");
                         args.Add(string.Format(CultureInfo.InvariantCulture, "res:{0},vcodec:h264,ext:mp4:m4a", discordCap));
                         args.Add("--merge-output-format");

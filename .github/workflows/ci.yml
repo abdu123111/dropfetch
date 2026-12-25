@@ -1,0 +1,40 @@
+name: Windows Build & Test
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build native WinExe with csc.exe (build.ps1)
+        shell: powershell
+        run: .\build.ps1
+
+      - name: Run automated test suite (test.ps1)
+        shell: powershell
+        run: .\test.ps1
+
+      - name: Verify .NET 8 SDK Release build
+        shell: powershell
+        run: dotnet build DropFetch.csproj -c Release
+
+      - name: Upload DropFetch.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DropFetch-win-x64
+          path: dist/DropFetch.exe
+          if-no-files-found: error

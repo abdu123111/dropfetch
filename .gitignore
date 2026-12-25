@@ -1,0 +1,22 @@
+# Build outputs
+dist/
+bin/
+obj/
+
+# Compiled binaries and symbols
+*.exe
+*.dll
+*.pdb
+
+# IDE / Editor files
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+
+# Temporary and runtime artifacts
+*.log
+*.tmp
+Thumbs.db
+Desktop.ini
